@@ -59,7 +59,9 @@ Every `POST`/`PUT` (except availability) carries an `Idempotency-Key`; when
 you do not pass one, a random key is generated once and reused for every
 retry of that call. Network errors and HTTP 429/502/503/504 are retried up to
 `max_retries` (default 3) with 0.5 s, 1 s, 2 s backoff (+ jitter), or the
-server's `Retry-After` (capped at 60 s).
+server's `Retry-After` (capped at 60 s). A 409 with `Retry-After`
+(`idempotency_in_progress`: the same key is still running) waits and repeats
+the same key; any other 409 is not retried.
 
 ```python
 Client(key, base_url="https://api.seller360.ir", timeout=15, max_retries=3, transport=None)

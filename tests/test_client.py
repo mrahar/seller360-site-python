@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from seller360 import (
+from seller360_site import (
     USER_AGENT,
     ApiError,
     AuthenticationError,
@@ -13,7 +13,7 @@ from seller360 import (
     ShortError,
     TransportError,
 )
-from seller360.testing import FakeSleeper, FakeTransport
+from seller360_site.testing import FakeSleeper, FakeTransport
 
 PERSIAN = "پارامتر نامعتبر است."
 
@@ -36,11 +36,11 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(client.me(), {"panel_id": 42})
         req = transport.requests[0]
         self.assertEqual(req.method, "GET")
-        self.assertEqual(req.url, "https://api.seller360.ir/v1/site/me")
+        self.assertEqual(req.url, "https://api.seller360_site.ir/v1/site/me")
         self.assertEqual(req.headers["Authorization"], "Bearer sk_site_test")
         self.assertEqual(req.headers["Accept"], "application/json")
         self.assertEqual(req.headers["User-Agent"], USER_AGENT)
-        self.assertEqual(USER_AGENT, "seller360-python/0.1.0")
+        self.assertEqual(USER_AGENT, "seller360-site-python/0.1.0")
         self.assertNotIn("Idempotency-Key", req.headers)
         self.assertEqual(req.timeout, 15.0)
 
@@ -149,7 +149,7 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(err.message, PERSIAN)
         self.assertEqual(err.status, 400)
         self.assertEqual(err.request_id, "req_test")
-        self.assertEqual(err.doc_url, "https://docs.seller360.ir/errors")
+        self.assertEqual(err.doc_url, "https://docs.seller360_site.ir/errors")
         self.assertEqual(len(transport.requests), 1)
         self.assertEqual(sleeper.calls, [])
 

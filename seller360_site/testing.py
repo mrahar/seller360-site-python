@@ -50,7 +50,7 @@ Responder = Callable[[RecordedRequest], Union[TransportResponse, Exception]]
 
 @dataclass
 class FakeTransport:
-    """A :class:`~seller360.transport.Transport` that answers from a queue.
+    """A :class:`~seller360_site.transport.Transport` that answers from a queue.
 
     Queue answers with :meth:`queue` / :meth:`queue_ok` / :meth:`queue_error`
     / :meth:`queue_failure`, or set ``responder`` to compute each answer.
@@ -107,7 +107,7 @@ class FakeTransport:
         error: Dict[str, Any] = {
             "code": code,
             "message": message,
-            "doc_url": "https://docs.seller360.ir/errors",
+            "doc_url": "https://docs.seller360_site.ir/errors",
             "request_id": "req_test",
         }
         if context is not None:

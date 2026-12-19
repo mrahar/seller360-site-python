@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from seller360 import SignatureError, compute_signature, verify_signature
+from seller360_site import SignatureError, compute_signature, verify_signature
 
 SECRET = "whsec_test_seller360"
 T = 1762930000

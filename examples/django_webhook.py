@@ -13,7 +13,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from site_setup import make_site
 
-from seller360 import SignatureError
+from seller360_site import SignatureError
 
 log = logging.getLogger(__name__)
 site = make_site()

@@ -1,7 +1,7 @@
 """Seller 360 site channel SDK for Python.
 
 Connect a shop's website to Seller 360 (``/v1/site/`` on
-``https://api.seller360.ir``). Three layers:
+``https://api.seller360_site.ir``). Three layers:
 
 * :class:`Client` - authenticated requests with idempotency keys, retries and
   typed errors, plus one method per API operation;

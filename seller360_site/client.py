@@ -28,7 +28,7 @@ JSON = Dict[str, Any]
 Line = Mapping[str, Any]
 QueryValue = Union[str, int, bool, None]
 
-DEFAULT_BASE_URL = "https://api.seller360.ir"
+DEFAULT_BASE_URL = "https://api.seller360_site.ir"
 RETRY_STATUSES = frozenset({429, 502, 503, 504})
 MAX_RETRY_AFTER = 60.0
 MAX_ROWS = 500
@@ -75,12 +75,12 @@ class Client:
     Args:
         key: The site connection key («کلید اتصال سایت»). Server-side only:
             never send it to a browser.
-        base_url: API host, default ``https://api.seller360.ir``.
+        base_url: API host, default ``https://api.seller360_site.ir``.
         timeout: Seconds per HTTP attempt (default 15).
         max_retries: Retries after the first attempt on network errors and
             HTTP 429/502/503/504 (default 3).
-        transport: The :class:`~seller360.transport.Transport` to use
-            (default :class:`~seller360.transport.UrllibTransport`).
+        transport: The :class:`~seller360_site.transport.Transport` to use
+            (default :class:`~seller360_site.transport.UrllibTransport`).
         sleep: Function used to wait between retries (tests pass a fake).
         jitter: Function returning the extra random wait added to backoff
             (default up to 0.25 s).
@@ -229,7 +229,7 @@ class Client:
         """Register or update up to 500 rows (``PUT /v1/site/rows``).
 
         Returns the counts ``{written, paired, conflict, unpaired, suggested}``.
-        Use :meth:`seller360.Site.sync_rows` for more than 500.
+        Use :meth:`seller360_site.Site.sync_rows` for more than 500.
         """
         rows = list(rows)
         if len(rows) > MAX_ROWS:
@@ -253,7 +253,7 @@ class Client:
     def hold_raw(self, cart: str, stage: str, lines: Sequence[Line], key: Optional[str] = None) -> JSON:
         """Hold a cart's units at ``stage`` ``"cart"`` or ``"checkout"`` (``POST .../hold``).
 
-        Raises :class:`~seller360.errors.ShortError` when a line is short.
+        Raises :class:`~seller360_site.errors.ShortError` when a line is short.
         """
         body = {"stage": stage, "lines": [dict(line) for line in lines]}
         return self._obj("POST", f"/v1/site/carts/{_segment(cart)}/hold", body=body, idempotency_key=key)
@@ -332,7 +332,7 @@ class Client:
     def put_order_history(self, orders: Sequence[Mapping[str, Any]]) -> JSON:
         """Import up to 50 past orders (≤ 500 lines) for display (``PUT /v1/site/order-history``).
 
-        Use :meth:`seller360.Site.push_order_history` for any number of orders.
+        Use :meth:`seller360_site.Site.push_order_history` for any number of orders.
         """
         return self._obj("PUT", "/v1/site/order-history", body={"orders": [dict(o) for o in orders]})
 

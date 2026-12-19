@@ -30,7 +30,7 @@ EVENT_CAP = 1000  # or the last 1000 where a store cannot expire
 
 
 class Store(abc.ABC):
-    """The store interface used by :class:`seller360.Site`.
+    """The store interface used by :class:`seller360_site.Site`.
 
     Subclasses implement :meth:`get`, :meth:`set` and :meth:`lock`. The
     default :meth:`seen` / :meth:`mark_seen` keep ``event:<id>`` keys with the

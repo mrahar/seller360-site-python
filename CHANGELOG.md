@@ -23,4 +23,4 @@ All notable changes to this library are listed here. The format follows
 - Webhook signatures with secret rotation (`verify_signature`).
 - Stores: `MemoryStore`, `FileStore` (`fcntl.flock`), `SQLiteStore`
   (`BEGIN IMMEDIATE`), and the `Store` base class for your own database.
-- `seller360.testing`: `FakeTransport` and `FakeSleeper` for your tests.
+- `seller360_site.testing`: `FakeTransport` and `FakeSleeper` for your tests.

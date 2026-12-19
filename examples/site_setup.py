@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict
 
-from seller360 import Client, FileStore, Refusal, Site, to_site_currency
+from seller360_site import Client, FileStore, Refusal, Site, to_site_currency
 
 SHOP_CURRENCY = "IRT"  # the currency you declared with client.declare(...)
 WEBHOOK_SECRET = os.environ.get("S360_WEBHOOK_SECRET", "")

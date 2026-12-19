@@ -7,9 +7,9 @@ import re
 import unittest
 from typing import Any, Dict, List, Tuple
 
-from seller360 import OPERATIONS, Client
-from seller360.testing import FakeSleeper, FakeTransport
-from seller360.transport import TransportResponse
+from seller360_site import OPERATIONS, Client
+from seller360_site.testing import FakeSleeper, FakeTransport
+from seller360_site.transport import TransportResponse
 
 SPEC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "spec", "site.yaml")
 

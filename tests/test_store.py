@@ -6,7 +6,7 @@ import os
 import tempfile
 import unittest
 
-from seller360 import FileStore, MemoryStore, SQLiteStore, Store
+from seller360_site import FileStore, MemoryStore, SQLiteStore, Store
 
 
 class StoreContract:

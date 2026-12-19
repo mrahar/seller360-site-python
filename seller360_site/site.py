@@ -55,7 +55,7 @@ def to_site_currency(rials: Optional[int], currency: str) -> Optional[int]:
 
 
 class Site:
-    """The integration helper around a :class:`~seller360.client.Client`.
+    """The integration helper around a :class:`~seller360_site.client.Client`.
 
     Args:
         client: The low-level client.
@@ -66,7 +66,7 @@ class Site:
             (``None`` = clear). Use :func:`to_site_currency`.
         on_order_command: ``(command)``: ``command`` is
             ``{command, order, action ("ship"|"cancel"), lines|None}``; change the
-            order's status and return, or raise :class:`~seller360.errors.Refusal`.
+            order's status and return, or raise :class:`~seller360_site.errors.Refusal`.
         on_order_short: ``(event)``: the ``site.order_short`` data
             ``{order, lines}``; notify the seller/buyer.
         availability_ttl: Seconds to cache :meth:`available` answers (0 = off).
@@ -146,7 +146,7 @@ class Site:
     def hold_cart(self, cart: str, lines: Sequence[Line]) -> JSON:
         """Hold ``lines`` (``[{row, quantity}]``) when they are added to the cart.
 
-        Raises :class:`~seller360.errors.ShortError` (``.lines`` has each line's
+        Raises :class:`~seller360_site.errors.ShortError` (``.lines`` has each line's
         status) when a line is short. In observe mode the answer has
         ``observe: True`` and nothing is held.
         """
@@ -206,7 +206,7 @@ class Site:
         Pass the raw request body exactly as received. Answer HTTP 2xx when
         this returns; any exception means the event was not handled (answer
         5xx so it is delivered again; 400 for
-        :class:`~seller360.errors.SignatureError`).
+        :class:`~seller360_site.errors.SignatureError`).
         """
         verify_signature(raw_body, signature_header, secret, tolerance=tolerance, now=self._clock())
         text = raw_body.decode("utf-8") if isinstance(raw_body, (bytes, bytearray)) else raw_body
@@ -306,7 +306,7 @@ class Site:
     def run_command(self, data: Mapping[str, Any]) -> Optional[str]:
         """Carry out one order command ``{command, order, action, lines}``.
 
-        Calls ``on_order_command``; on :class:`~seller360.errors.Refusal` reports
+        Calls ``on_order_command``; on :class:`~seller360_site.errors.Refusal` reports
         ``refused`` with its reason. Otherwise ships (``lines`` given, or every
         line's remaining units when ``None``; ref ``cmd-<command>``) or cancels,
         then reports ``done``. A ``command_closed`` answer counts as success.

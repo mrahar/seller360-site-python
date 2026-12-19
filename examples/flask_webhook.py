@@ -11,7 +11,7 @@ from typing import Tuple
 from flask import Flask, request  # pip install flask (only for this example)
 from site_setup import WEBHOOK_SECRET, make_site
 
-from seller360 import SignatureError
+from seller360_site import SignatureError
 
 app = Flask(__name__)
 site = make_site()

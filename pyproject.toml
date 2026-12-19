@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "seller360"
+name = "seller360-site"
 version = "0.1.0"
 description = "Seller 360 site channel SDK: connect a shop's website to Seller 360 (stock, holds, orders, prices, order commands)."
 readme = "README.md"
@@ -21,11 +21,11 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Documentation = "https://docs.seller360.ir/site/"
-Source = "https://github.com/mrahar/seller360-python"
+Documentation = "https://docs.seller360_site.ir/site/"
+Source = "https://github.com/mrahar/seller360-site-python"
 
 [tool.setuptools]
-packages = ["seller360"]
+packages = ["seller360_site"]
 
 [tool.setuptools.package-data]
-seller360 = ["py.typed"]
+seller360_site = ["py.typed"]

@@ -10,7 +10,7 @@ from typing import Any, Dict, List
 
 from site_setup import make_site
 
-from seller360 import ShortError
+from seller360_site import ShortError
 
 site = make_site()
 

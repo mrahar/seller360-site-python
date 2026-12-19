@@ -2,7 +2,7 @@
 
 :class:`Transport` is a protocol; :class:`UrllibTransport` implements it with
 the standard library. Tests (yours and ours) replace it with
-:class:`seller360.testing.FakeTransport`.
+:class:`seller360_site.testing.FakeTransport`.
 """
 
 from __future__ import annotations

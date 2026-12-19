@@ -7,7 +7,7 @@ import unittest
 from typing import Any, Dict, List
 from urllib.parse import parse_qs
 
-from seller360 import (
+from seller360_site import (
     ApiError,
     Client,
     MemoryStore,
@@ -18,8 +18,8 @@ from seller360 import (
     compute_signature,
     to_site_currency,
 )
-from seller360.testing import FakeSleeper, FakeTransport, RecordedRequest
-from seller360.transport import TransportResponse
+from seller360_site.testing import FakeSleeper, FakeTransport, RecordedRequest
+from seller360_site.transport import TransportResponse
 
 NOW = 1762930000
 SECRET = "whsec_test_seller360"

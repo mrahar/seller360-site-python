@@ -1,13 +1,13 @@
 <div dir="rtl">
 
-این کتابخانه‌ی پایتون سایت فروشگاهی شما را به‌عنوان یک کانال فروش به سلر ۳۶۰ وصل می‌کند: موجودی، رزرو سبد خرید، سفارش‌ها، قیمت‌ها و فرمان‌های سفارش. بیشتر کار اتصال (کلید تکرار، تلاش مجدد، امضای وب‌هوک، نسخه‌ها، تایید دریافت و بازیابی) را خود کتابخانه انجام می‌دهد و شما فقط چند تابع فروشگاه خود را به آن می‌دهید. راهنمای کامل فارسی در [docs.seller360.ir/site](https://docs.seller360.ir/site/) است.
+این کتابخانه‌ی پایتون سایت فروشگاهی شما را به‌عنوان یک کانال فروش به سلر ۳۶۰ وصل می‌کند: موجودی، رزرو سبد خرید، سفارش‌ها، قیمت‌ها و فرمان‌های سفارش. بیشتر کار اتصال (کلید تکرار، تلاش مجدد، امضای وب‌هوک، نسخه‌ها، تایید دریافت و بازیابی) را خود کتابخانه انجام می‌دهد و شما فقط چند تابع فروشگاه خود را به آن می‌دهید. راهنمای کامل فارسی در [docs.seller360_site.ir/site](https://docs.seller360_site.ir/site/) است.
 
 </div>
 
-# seller360 (Python)
+# seller360-site (Python)
 
 The Python SDK of the **Seller 360 site channel API** (`/v1/site/` on
-`https://api.seller360.ir`). Python 3.9+, standard library only, fully typed.
+`https://api.seller360_site.ir`). Python 3.9+, standard library only, fully typed.
 
 * **Layer 1 – `Client`**: bearer key, idempotency keys, retries with backoff,
   `Retry-After`, typed errors.
@@ -25,7 +25,7 @@ The Python SDK of the **Seller 360 site channel API** (`/v1/site/` on
 ## Install
 
 ```bash
-pip install git+https://github.com/mrahar/seller360-python
+pip install git+https://github.com/mrahar/seller360-site-python
 ```
 
 Pin a version with `@v0.1.0` at the end of the URL. There are no runtime
@@ -35,7 +35,7 @@ dependencies.
 
 ```python
 import os
-from seller360 import Client
+from seller360_site import Client
 
 client = Client(os.environ["S360_SITE_KEY"])
 
@@ -64,14 +64,14 @@ server's `Retry-After` (capped at 60 s). A 409 with `Retry-After`
 the same key; any other 409 is not retried.
 
 ```python
-Client(key, base_url="https://api.seller360.ir", timeout=15, max_retries=3, transport=None)
+Client(key, base_url="https://api.seller360_site.ir", timeout=15, max_retries=3, transport=None)
 ```
 
 ## The `Site` helper
 
 ```python
 import os
-from seller360 import Client, FileStore, Refusal, Site, to_site_currency
+from seller360_site import Client, FileStore, Refusal, Site, to_site_currency
 
 def on_stock(row, quantity, version):          # required
     shop.set_stock(row, quantity)
@@ -135,7 +135,7 @@ other error so Seller 360 delivers the event again.
 
 ```python
 from flask import Flask, request
-from seller360 import SignatureError
+from seller360_site import SignatureError
 
 app = Flask(__name__)
 
@@ -159,7 +159,7 @@ from django.conf import settings
 from django.http import HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
-from seller360 import SignatureError
+from seller360_site import SignatureError
 
 @csrf_exempt
 @require_POST
@@ -175,7 +175,7 @@ def seller360_webhook(request):
 ```
 
 You can also verify a signature on its own with
-`seller360.verify_signature(raw_body, header, secret, tolerance=300)`. Both
+`seller360_site.verify_signature(raw_body, header, secret, tolerance=300)`. Both
 `v1` values are accepted during a secret rotation.
 
 ## Recovery (cron)
@@ -194,7 +194,7 @@ the store), so it is cheap when there is nothing to do.
 ## Checkout: hold and confirm
 
 ```python
-from seller360 import ShortError
+from seller360_site import ShortError
 
 # When the buyer enters checkout:
 try:
@@ -232,7 +232,7 @@ and `mark_seen` have defaults built on `get`/`set` (keys `event:<id>`, value =
 unix time; delete such keys older than 7 days now and then, or override them).
 
 ```python
-from seller360 import Store
+from seller360_site import Store
 
 class MySQLStore(Store):
     def __init__(self, conn):
@@ -266,7 +266,7 @@ callback.
 
 ## The full API
 
-Every operation of `spec/site.yaml` has a method (`seller360.OPERATIONS` maps
+Every operation of `spec/site.yaml` has a method (`seller360_site.OPERATIONS` maps
 operationId to method name):
 
 `me()`, `declare(accepts, currency=None)`, `list_rows(status=None, page=None, size=None)`,
@@ -285,12 +285,12 @@ available for anything else.
 
 ## Testing your integration
 
-`seller360.testing` has a `FakeTransport` and a `FakeSleeper`, so your tests
+`seller360_site.testing` has a `FakeTransport` and a `FakeSleeper`, so your tests
 never touch the network or really sleep:
 
 ```python
-from seller360 import Client, MemoryStore, Site
-from seller360.testing import FakeSleeper, FakeTransport
+from seller360_site import Client, MemoryStore, Site
+from seller360_site.testing import FakeSleeper, FakeTransport
 
 transport = FakeTransport().queue_ok({"applied": True, "current_version": 3})
 site = Site(Client("test", transport=transport, sleep=FakeSleeper()), MemoryStore(), on_stock=my_on_stock)

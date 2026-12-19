@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "seller360"
+version = "0.1.0"
+description = "Seller 360 site channel SDK: connect a shop's website to Seller 360 (stock, holds, orders, prices, order commands)."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Seller 360" }]
+keywords = ["seller360", "digikala", "ecommerce", "inventory", "webhooks"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Operating System :: OS Independent",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Documentation = "https://docs.seller360.ir/site/"
+Source = "https://github.com/mrahar/seller360-python"
+
+[tool.setuptools]
+packages = ["seller360"]
+
+[tool.setuptools.package-data]
+seller360 = ["py.typed"]

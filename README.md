@@ -1,0 +1,308 @@
+<div dir="rtl">
+
+این کتابخانه‌ی پایتون سایت فروشگاهی شما را به‌عنوان یک کانال فروش به سلر ۳۶۰ وصل می‌کند: موجودی، رزرو سبد خرید، سفارش‌ها، قیمت‌ها و فرمان‌های سفارش. بیشتر کار اتصال (کلید تکرار، تلاش مجدد، امضای وب‌هوک، نسخه‌ها، تایید دریافت و بازیابی) را خود کتابخانه انجام می‌دهد و شما فقط چند تابع فروشگاه خود را به آن می‌دهید. راهنمای کامل فارسی در [docs.seller360.ir/site](https://docs.seller360.ir/site/) است.
+
+</div>
+
+# seller360 (Python)
+
+The Python SDK of the **Seller 360 site channel API** (`/v1/site/` on
+`https://api.seller360.ir`). Python 3.9+, standard library only, fully typed.
+
+* **Layer 1 – `Client`**: bearer key, idempotency keys, retries with backoff,
+  `Retry-After`, typed errors.
+* **Layer 2 – the full API**: one method per operation of
+  [`spec/site.yaml`](spec/site.yaml) (the contract and the source of truth).
+* **Layer 3 – `Site`**: wire a few callbacks to your shop; the helper handles
+  chunking, holds, confirmation keys, webhooks (signature, duplicates,
+  dispatch), versioned apply-then-ack, order commands and recovery.
+
+> **Server-side only.** The site connection key («کلید اتصال سایت») and the
+> webhook secret must never reach a browser, a mobile app or a public
+> repository. Keep them in environment variables or your server's settings,
+> and call this library only from your backend.
+
+## Install
+
+```bash
+pip install git+https://github.com/mrahar/seller360-python
+```
+
+Pin a version with `@v0.1.0` at the end of the URL. There are no runtime
+dependencies.
+
+## Quick start
+
+```python
+import os
+from seller360 import Client
+
+client = Client(os.environ["S360_SITE_KEY"])
+
+me = client.me()
+print(me["name"], "observe mode:", me["observe"])
+
+# Tell Seller 360 what your site applies (and your shop's currency).
+client.declare(["price", "order_command"], currency="IRT")
+
+# Sellable units of some rows (the site's allocation, not total stock).
+print(client.availability_raw(["1201", "1202"]))
+```
+
+Money is always **integer rials**. Errors raise `ApiError` with the server's
+formal Persian `message`, `code`, `status`, `request_id`, `context` and
+`detail`; subclasses are `AuthenticationError` (401/403), `RateLimitError`
+(429 after retries, `.retry_after`) and `ShortError` (`code == "short"`,
+`.lines`). Network failures and non-JSON answers raise `TransportError`.
+
+Every `POST`/`PUT` (except availability) carries an `Idempotency-Key`; when
+you do not pass one, a random key is generated once and reused for every
+retry of that call. Network errors and HTTP 429/502/503/504 are retried up to
+`max_retries` (default 3) with 0.5 s, 1 s, 2 s backoff (+ jitter), or the
+server's `Retry-After` (capped at 60 s).
+
+```python
+Client(key, base_url="https://api.seller360.ir", timeout=15, max_retries=3, transport=None)
+```
+
+## The `Site` helper
+
+```python
+import os
+from seller360 import Client, FileStore, Refusal, Site, to_site_currency
+
+def on_stock(row, quantity, version):          # required
+    shop.set_stock(row, quantity)
+
+def on_price(row, price, version):             # optional; amounts in rials, None = clear
+    shop.set_price(
+        row,
+        regular=to_site_currency(price["regular_price"], "IRT"),
+        sale=to_site_currency(price["sale_price"], "IRT"),
+        sale_from=price["sale_from"],
+        sale_to=price["sale_to"],
+    )
+
+def on_order_command(command):                 # optional
+    # command = {"command", "order", "action": "ship" | "cancel", "lines": [...] | None}
+    if shop.is_cancelled(command["order"]):
+        raise Refusal("این سفارش پیش‌تر در سایت لغو شده است.")   # formal Persian, ≤ 300 chars
+    shop.set_status(command["order"], command["action"])
+
+def on_order_short(event):                     # optional; {"order", "lines"}
+    shop.notify_short(event["order"], event["lines"])
+
+site = Site(
+    Client(os.environ["S360_SITE_KEY"]),
+    FileStore("/var/lib/myshop/seller360"),
+    on_stock=on_stock,
+    on_price=on_price,
+    on_order_command=on_order_command,
+    on_order_short=on_order_short,
+)
+```
+
+What it does for you:
+
+| Method | Behaviour |
+|---|---|
+| `sync_rows(rows)` | Any iterable of rows, sent in chunks of 500; returns summed `{written, paired, conflict, unpaired, suggested}`. |
+| `available(rows)` | `{row: int or None}` (`None` = unknown, unpaired or independent stock); chunks of 500; optional cache with `availability_ttl=` seconds. |
+| `hold_cart(cart, lines)` / `hold_checkout(cart, lines)` | `lines = [{"row", "quantity"}]`. Raises `ShortError` (with `.lines`) when a line is short. In observe mode the answer has `observe: True`. |
+| `confirm(cart, order, lines, amounts)` | Key `confirm-<order>`: a doubled payment callback never confirms twice. Short lines come back with `short: True`. |
+| `ship(order, ref, lines)` / `return_units(order, ref, lines)` | Keys `ship-<order>-<ref>` / `return-<order>-<ref>`; `ref` is your shipment/return id. |
+| `cancel(order, lines=None, key=None)` | Pass a stable `key` (your own cancellation id). Without one a random key is used, so if *your* code retries the call after a lost answer the cancellation could be sent twice. |
+| `handle_webhook(raw_body, signature_header, secret)` | Verifies the signature (`SignatureError`), skips event ids already seen, dispatches `site.stock`, `site.price`, `site.order_command`, `site.order_short`; ignores `site.ping` and unknown types. Returns the event. |
+| `apply_stock(notice)` / `apply_price(data)` | Under a store lock, calls your callback only for a version newer than the one stored, then acknowledges (also stale versions, which is harmless). |
+| `run_command(data)` | Calls `on_order_command`; on `Refusal` reports `refused`; otherwise ships (`lines`, or all remaining units with ref `cmd-<command>`) or cancels, then reports `done`. |
+| `recover()` | For cron: missed stock notices, all pending prices (read every page first, then apply), pending order commands. Returns `{stock, prices, commands}`. |
+| `push_order_history(orders)` | Past orders in requests of ≤ 50 orders and ≤ 500 lines; merged results. |
+
+`to_site_currency(rials, currency)` converts rials to IRR (×1), IRT (÷10),
+IRHR (÷1000) or IRHT (÷10000) with integer floor division: the remainder is
+dropped (12,345 rials → 1,234 toman).
+
+## Webhooks
+
+Pass the **raw request body** exactly as received: the signature covers the
+bytes, so a re-serialized JSON object will not verify. Answer 2xx only when
+`handle_webhook` returned; answer 400 for `SignatureError` and 5xx for any
+other error so Seller 360 delivers the event again.
+
+### Flask
+
+```python
+from flask import Flask, request
+from seller360 import SignatureError
+
+app = Flask(__name__)
+
+@app.post("/seller360/webhook")
+def seller360_webhook():
+    raw = request.get_data()                       # raw bytes, not request.json
+    try:
+        site.handle_webhook(raw, request.headers.get("S360-Signature", ""), os.environ["S360_WEBHOOK_SECRET"])
+    except SignatureError:
+        return "bad signature", 400
+    except Exception:
+        app.logger.exception("seller360 webhook failed")
+        return "error", 500
+    return "ok", 200
+```
+
+### Django
+
+```python
+from django.conf import settings
+from django.http import HttpResponse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
+from seller360 import SignatureError
+
+@csrf_exempt
+@require_POST
+def seller360_webhook(request):
+    raw = request.body                             # raw bytes, exactly as received
+    try:
+        site.handle_webhook(raw, request.headers.get("S360-Signature", ""), settings.S360_WEBHOOK_SECRET)
+    except SignatureError:
+        return HttpResponse("bad signature", status=400)
+    except Exception:
+        return HttpResponse("error", status=500)
+    return HttpResponse("ok")
+```
+
+You can also verify a signature on its own with
+`seller360.verify_signature(raw_body, header, secret, tolerance=300)`. Both
+`v1` values are accepted during a secret rotation.
+
+## Recovery (cron)
+
+Webhooks can be missed (downtime, deploys). Run `recover()` every few minutes:
+
+```python
+# recover.py — */5 * * * * python /srv/myshop/recover.py
+counts = site.recover()
+print(counts)   # {"stock": 3, "prices": 0, "commands": 1}
+```
+
+It continues from the largest stock notice id it has seen (`last_notice` in
+the store), so it is cheap when there is nothing to do.
+
+## Checkout: hold and confirm
+
+```python
+from seller360 import ShortError
+
+# When the buyer enters checkout:
+try:
+    answer = site.hold_checkout(cart_key, [{"row": "1201", "quantity": 2}])
+except ShortError as exc:
+    for line in exc.lines:                         # nothing was held
+        print(line["row"], line["why"], line["available"])
+
+# From the payment gateway callback (safe to run twice):
+answer = site.confirm(
+    cart_key, "1001",
+    [{"row": "1201", "quantity": 2, "unit_price": 12500000}],
+    {"total": 25100000, "shipping_total": 100000, "payment_method": "zarinpal"},
+)
+short = [line for line in answer["lines"] if line.get("short")]
+
+# When you ship in your shop:
+site.ship("1001", "ship-1001-1", [{"row": "1201", "quantity": 2}])
+```
+
+## Stores
+
+The helper keeps a little state on your site: the last applied version of
+each row's stock and price, the last stock notice id, seen webhook ids, and a
+lock so two processes never apply the same row at once.
+
+* `MemoryStore()` – one process only (tests, scripts).
+* `FileStore(directory)` – a JSON file plus `fcntl.flock` lock files (Linux/macOS).
+* `SQLiteStore(path)` – an SQLite file; `BEGIN IMMEDIATE` is the lock.
+
+### Writing your own store
+
+Subclass `Store` and implement three methods on your shop's database; `seen`
+and `mark_seen` have defaults built on `get`/`set` (keys `event:<id>`, value =
+unix time; delete such keys older than 7 days now and then, or override them).
+
+```python
+from seller360 import Store
+
+class MySQLStore(Store):
+    def __init__(self, conn):
+        self.conn = conn   # table s360_state (k VARCHAR(191) PRIMARY KEY, v BIGINT)
+
+    def get(self, key):
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT v FROM s360_state WHERE k = %s", (key,))
+            row = cur.fetchone()
+            return None if row is None else int(row[0])
+
+    def set(self, key, value):
+        with self.conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO s360_state (k, v) VALUES (%s, %s) ON DUPLICATE KEY UPDATE v = VALUES(v)",
+                (key, int(value)),
+            )
+
+    def lock(self, key, fn):
+        # Mutual exclusion across processes for the duration of fn; return fn's result.
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT GET_LOCK(%s, 30)", ("s360:" + key,))
+            try:
+                return fn()
+            finally:
+                cur.execute("SELECT RELEASE_LOCK(%s)", ("s360:" + key,))
+```
+
+The helper never nests locks: inside `fn` it only calls `get`, `set` and your
+callback.
+
+## The full API
+
+Every operation of `spec/site.yaml` has a method (`seller360.OPERATIONS` maps
+operationId to method name):
+
+`me()`, `declare(accepts, currency=None)`, `list_rows(status=None, page=None, size=None)`,
+`put_rows(rows)`, `availability_raw(rows)`, `get_cart(cart)`,
+`hold_raw(cart, stage, lines, key=None)`, `release(cart, rows=None, key=None)`,
+`confirm_raw(cart, body, key=None)`, `get_order(ref)`,
+`ship_raw(order, ref, lines, key=None)`, `return_raw(order, ref, lines, key=None)`,
+`cancel_raw(order, lines=None, key=None)`, `list_stock_notices(after=0, limit=None)` →
+`{"data", "has_more"}`, `ack_stock(row, version)`, `disconnect()`,
+`list_prices(pending=None, page=None)` → `{"data", "pager"}`, `ack_price(row, version)`,
+`put_order_history(orders)`, `list_order_commands(state=None)`,
+`post_command_result(command, status, reason=None)`.
+
+`client.request(method, path, query=None, body=None, idempotency_key=None)` is
+available for anything else.
+
+## Testing your integration
+
+`seller360.testing` has a `FakeTransport` and a `FakeSleeper`, so your tests
+never touch the network or really sleep:
+
+```python
+from seller360 import Client, MemoryStore, Site
+from seller360.testing import FakeSleeper, FakeTransport
+
+transport = FakeTransport().queue_ok({"applied": True, "current_version": 3})
+site = Site(Client("test", transport=transport, sleep=FakeSleeper()), MemoryStore(), on_stock=my_on_stock)
+site.apply_stock({"row": "1201", "version": 3, "quantity": 4, "notice_id": 77})
+assert transport.requests[0].path == "/v1/site/stock-notices/ack"
+```
+
+Run this library's own tests with `python -m unittest discover -s tests`.
+
+## Examples
+
+See [`examples/`](examples/): `site_setup.py` (callbacks), `flask_webhook.py`,
+`django_webhook.py`, `recover_cron.py` and `checkout.py`.
+
+## License
+
+MIT © Seller 360

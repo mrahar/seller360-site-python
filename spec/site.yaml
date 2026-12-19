@@ -1,0 +1,3369 @@
+# The site channel's API (owner, 1405/9/9, plan 27): /v1/site/ on API_HOST,
+# for a site panel's site connection key («کلید اتصال سایت») only.
+# tests/test_publicapi_site_contract.py keeps it equal to apps/publicapi/domains/site_urls.py.
+openapi: 3.1.0
+info:
+  title: Seller 360 Site Channel API
+  version: 1.0.0
+  description: 'Connect your website to Seller 360 as a sales channel of its integration: stock, holds,
+    orders, prices and order commands, with observe mode («حالت مشاهده») for a safe start. The site authenticates with
+    the site connection key («کلید اتصال سایت») of its site panel; create this key in that panel''s Connection
+    settings («تنظیمات اتصال»), on the API connection («اتصال API») card. The key opens only the `/v1/site/`
+    paths, and the panel and business are read from the key itself.
+
+
+    Every write request requires an `Idempotency-Key` header (8 to 255 characters). Repeating a key with
+    the same method, path and body returns the first response with an `Idempotent-Replayed: true` header
+    and does not apply the change again; reusing a key with a different request returns `key_reused` (409).
+
+
+    Responses and errors have the same shape as the rest of the Seller 360 API; the site channel''s error
+    codes are listed in `SiteErrorCode`. Amounts are in rials (IRR), as integers.'
+servers:
+- url: https://api.seller360.ir
+security:
+- bearer: []
+tags:
+- name: Site
+  description: 'The connected site: its settings, declared capabilities and disconnection.'
+- name: Rows
+  description: Products and variations the site registers, and their links to 360 variants.
+- name: Availability
+  description: The site's current sellable allocation of each row.
+- name: Carts
+  description: Holds for carts and checkout, and payment confirmation.
+- name: Orders
+  description: Order status, shipments, returns and cancellations.
+- name: Stock notices
+  description: Versioned stock updates for each row, and their acknowledgements.
+- name: Prices
+  description: Versioned prices from Seller 360, and their acknowledgements.
+- name: Order commands
+  description: Shipped and Cancel commands from the panel, and their results.
+- name: Order history
+  description: Past orders imported for display in sales and reports.
+paths:
+  /v1/site/me:
+    get:
+      operationId: getSiteMe
+      tags:
+      - Site
+      summary: Retrieve the site and hold settings
+      description: The site's name and URL, hold settings, observe mode («حالت مشاهده», `observe`),
+        what the site accepts, row and order counts, the last request and last webhook, and
+        integration trial mode. In observe mode the site makes no holds and no pre-payment checks.
+        The `site.stock`, `site.price` and `site.order_command` webhooks are not sent in observe
+        mode.
+      x-scope: site
+      x-errors:
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    $ref: '#/components/schemas/SiteMe'
+              example:
+                status: ok
+                data: &id001
+                  panel_id: 42
+                  panel_name: shop.example.ir
+                  name: فروشگاه نمونه
+                  site_url: https://shop.example.ir
+                  host: shop.example.ir
+                  holds:
+                    hold_from: checkout
+                    cart_minutes: 20
+                    checkout_minutes: 15
+                  observe: true
+                  integration_trial: false
+                  writes_enabled: false
+                  accepts:
+                  - price
+                  - order_command
+                  currency: IRT
+                  not_accepted: {}
+                  counts:
+                    rows: 120
+                    paired: 110
+                    unpaired: 8
+                    suggested: 3
+                    conflict: 2
+                    orders: 35
+                  last_request_at: '2026-11-30T10:02:11+03:30'
+                  last_webhook_at: '2026-11-30T10:01:40+03:30'
+                  account:
+                    name: برند نمونه
+                  panel_url: https://seller360.ir/woocommerce/
+                  history_before: '2026-11-30T09:40:00+03:30'
+                  history_days: 60
+                  plugin_latest: 0.8.0
+        '400':
+          description: Error with code `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_parameter
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+    put:
+      operationId: putSiteMe
+      tags:
+      - Site
+      summary: Declare site capabilities
+      description: 'The site declares what it applies from Seller 360: `price` (price and discount) and
+        `order_command` (the Shipped («ارسال شد») and Cancel («لغو») commands). The panel sends the site
+        only what it has accepted. With an unknown currency (`currency` other than IRR, IRT, IRHR and
+        IRHT), `price` is not accepted; the request does not fail: the response is 200, `accepts` comes
+        back without `price`, and the reason is given in `not_accepted.price` (code `unknown_currency`
+        with a Persian message). Omitting `currency` keeps the previous currency; an empty value clears
+        it.'
+      x-scope: site
+      parameters:
+      - &id008
+        $ref: '#/components/parameters/idempotency_key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - accepts
+              properties:
+                accepts:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                    - price
+                    - order_command
+                currency:
+                  type: string
+                  description: The shop's currency (IRR, IRT, IRHR or IRHT). Omitting it keeps the
+                    previous currency; an empty string clears it.
+            example:
+              accepts:
+              - price
+              - order_command
+              currency: IRT
+      x-errors:
+      - invalid_accepts
+      - key_reused
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    $ref: '#/components/schemas/SiteMe'
+              example:
+                status: ok
+                data: *id001
+        '400':
+          description: Error with one of the codes `invalid_accepts`, `idempotency_key_required`,
+            `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_accepts
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: Error with code `key_reused`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: key_reused
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/rows:
+    get:
+      operationId: listSiteRows
+      tags:
+      - Rows
+      summary: List site rows
+      description: 'Registered rows with their link status and confirmed stock (`stock`: the last allocation
+        the site confirmed; empty means the site has not confirmed an allocation yet). Use `status` to
+        limit the list to linked or unlinked rows. A row whose link suggestion is awaiting the seller''s
+        approval counts as unlinked (`paired: false`).'
+      x-scope: site
+      parameters:
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - paired
+          - unpaired
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/size'
+      x-errors:
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SiteRow'
+                  pager:
+                    $ref: '#/components/schemas/Pager'
+              example:
+                status: ok
+                data:
+                - id: '1201'
+                  group: '120'
+                  title: کالای نمونه
+                  sku: PE1
+                  image: ''
+                  active: true
+                  paired: true
+                  stock: 4
+                  stock_version: 3
+                pager:
+                  page: 1
+                  item_per_page: 100
+                  total_pages: 1
+                  total_rows: 1
+        '400':
+          description: Error with code `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_parameter
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+    put:
+      operationId: putSiteRows
+      tags:
+      - Rows
+      summary: Register or update rows
+      description: Up to 500 rows per request. Rows that are not sent are left untouched. The site
+        does not send row stock; stock is the allocation that Seller 360 announces and the site
+        confirms. Each row may send the site's current price (`price`) with the version of the
+        Seller 360 price it has applied; a report whose version is lower than the announced version
+        is ignored. The link suggestion rule suggests a 360 variant for each registered row. A row
+        is linked to that variant, and receives stock, only after the seller approves it in the
+        Seller 360 panel.
+      x-scope: site
+      parameters:
+      - &id003
+        $ref: '#/components/parameters/idempotency_key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - rows
+              properties:
+                rows:
+                  type: array
+                  maxItems: 500
+                  items:
+                    $ref: '#/components/schemas/SiteRowInput'
+            example:
+              rows:
+              - id: '1201'
+                group: '120'
+                title: کالای نمونه
+                sku: PE1
+                image: https://shop.example.ir/1.jpg
+                active: true
+                price:
+                  regular_price: 12500000
+                  sale_price: null
+                  sale_from: null
+                  sale_to: null
+                  version: 0
+      x-errors:
+      - invalid_rows
+      - key_reused
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    $ref: '#/components/schemas/SiteRowsWritten'
+              example:
+                status: ok
+                data:
+                  written: 1
+                  paired: 0
+                  conflict: 0
+                  unpaired: 1
+                  suggested: 1
+        '400':
+          description: Error with one of the codes `idempotency_key_required`, `invalid_parameter`,
+            `invalid_rows`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: idempotency_key_required
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: Error with code `key_reused`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: key_reused
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/availability:
+    post:
+      operationId: siteAvailability
+      tags:
+      - Availability
+      summary: Get sellable stock
+      description: The site's current allocation of each row, not the business's total stock. This
+        request only reads and does not need an idempotency key.
+      x-scope: site
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - rows
+              properties:
+                rows:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items:
+                    type: string
+            example:
+              rows:
+              - '1201'
+              - '1202'
+      x-errors:
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SiteAvailability'
+              example:
+                status: ok
+                data:
+                - row: '1201'
+                  known: true
+                  paired: true
+                  available: 4
+                - row: '1202'
+                  known: false
+        '400':
+          description: Error with code `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_parameter
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/carts/{cart}:
+    get:
+      operationId: getSiteCart
+      tags:
+      - Carts
+      summary: Retrieve a cart's holds
+      description: 'The cart''s holds as they are now (`stage`: `cart`, `checkout`, `order`, `closed`
+        or `expired`).'
+      x-scope: site
+      parameters:
+      - &id002
+        $ref: '#/components/parameters/cart'
+      x-errors:
+      - not_found
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    $ref: '#/components/schemas/SiteCart'
+              example:
+                status: ok
+                data:
+                  key: c-81f2
+                  lines:
+                  - row: '1201'
+                    quantity: 2
+                    stage: checkout
+                    expires_at: '2026-11-30T10:15:00+03:30'
+                    order: null
+        '400':
+          description: Error with code `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_parameter
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with one of the codes `not_found`, `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/carts/{cart}/hold:
+    post:
+      operationId: holdSiteCart
+      tags:
+      - Carts
+      summary: Hold a cart or checkout
+      description: 'Holds the cart''s units with `stage` set to `cart` (add to cart) or `checkout` (enter
+        checkout). If holding starts at checkout, `cart` is only a check (`held: false`). If any line
+        is short, nothing is held and a `short` error is returned with each line''s status in `context.lines`.
+        In observe mode («حالت مشاهده») nothing is held and no line is refused: the response is 200 with
+        `held: false` and `observe: true`, and each line''s `available` is `null` (stock was not measured;
+        it is not zero).'
+      x-scope: site
+      parameters:
+      - *id002
+      - *id003
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - lines
+              properties:
+                stage:
+                  type: string
+                  enum:
+                  - cart
+                  - checkout
+                  default: cart
+                lines:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items: &id004
+                    type: object
+                    required:
+                    - row
+                    - quantity
+                    properties:
+                      row:
+                        type: string
+                      quantity:
+                        type: integer
+                        minimum: 1
+            example:
+              stage: checkout
+              lines:
+              - row: '1201'
+                quantity: 2
+      x-errors:
+      - invalid_key
+      - invalid_lines
+      - invalid_stage
+      - key_reused
+      - short
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    $ref: '#/components/schemas/SiteHoldAnswer'
+              example:
+                status: ok
+                data:
+                  held: true
+                  expires_at: '2026-11-30T10:15:00+03:30'
+                  lines:
+                  - row: '1201'
+                    quantity: 2
+                    available: 4
+                    why: ''
+        '400':
+          description: Error with one of the codes `idempotency_key_required`, `invalid_key`,
+            `invalid_lines`, `invalid_parameter`, `invalid_stage`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: idempotency_key_required
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: Error with one of the codes `key_reused`, `short`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: key_reused
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/carts/{cart}/release:
+    post:
+      operationId: releaseSiteCart
+      tags:
+      - Carts
+      summary: Release a cart's holds
+      description: Releases the holds of some or all rows. If `rows` is omitted, all of the cart's
+        rows are released; an empty list is not accepted.
+      x-scope: site
+      parameters:
+      - *id002
+      - *id003
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rows:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: string
+            example:
+              rows:
+              - '1201'
+      x-errors:
+      - invalid_rows
+      - key_reused
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    type: object
+                    properties:
+                      released:
+                        type: integer
+              example:
+                status: ok
+                data:
+                  released: 1
+        '400':
+          description: Error with one of the codes `idempotency_key_required`, `invalid_parameter`,
+            `invalid_rows`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: idempotency_key_required
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: Error with code `key_reused`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: key_reused
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/carts/{cart}/confirm:
+    post:
+      operationId: confirmSiteCart
+      tags:
+      - Carts
+      summary: Confirm payment
+      description: 'Records a cart''s successful payment with its order number; the holds become order
+        holds and stay until the units are shipped or cancelled. A line paid after its hold expired, whose
+        stock was sold in the meantime, is recorded with `short: true` and a `site.order_short` event
+        is sent. Amounts are in rials (IRR).'
+      x-scope: site
+      parameters:
+      - *id002
+      - *id003
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - order
+              - lines
+              properties:
+                order:
+                  type: string
+                  maxLength: 64
+                lines:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    allOf:
+                    - *id004
+                    - type: object
+                      properties:
+                        unit_price:
+                          type: integer
+                          minimum: 0
+                amounts:
+                  $ref: '#/components/schemas/SiteOrderAmounts'
+            example:
+              order: '1001'
+              lines:
+              - row: '1201'
+                quantity: 2
+                unit_price: 1250000
+              amounts:
+                total: 2600000
+                subtotal: 2500000
+                shipping_total: 100000
+                payment_method: zarinpal
+                payment_title: درگاه زرین‌پال
+                shipping_method: پست
+      x-errors:
+      - invalid_lines
+      - invalid_order
+      - key_reused
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    $ref: '#/components/schemas/SiteConfirmAnswer'
+              example:
+                status: ok
+                data:
+                  order: '1001'
+                  lines:
+                  - row: '1201'
+                    quantity: 2
+                    available: 4
+                    why: ''
+                    short: false
+        '400':
+          description: Error with one of the codes `idempotency_key_required`, `invalid_lines`,
+            `invalid_order`, `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: idempotency_key_required
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: Error with code `key_reused`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: key_reused
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/orders/{ref}:
+    get:
+      operationId: getSiteOrder
+      tags:
+      - Orders
+      summary: Retrieve an order
+      description: 'Each order line: quantity, shipped, cancelled, returned and short. Rows that were
+        paid but never held (such as an unlinked row) are also returned, with `held: false` and `short:
+        true`.'
+      x-scope: site
+      parameters:
+      - &id005
+        $ref: '#/components/parameters/ref'
+      x-errors:
+      - order_not_found
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    $ref: '#/components/schemas/SiteOrder'
+              example:
+                status: ok
+                data:
+                  order: '1001'
+                  short: false
+                  lines:
+                  - row: '1201'
+                    quantity: 2
+                    shipped: 1
+                    cancelled: 0
+                    returned: 0
+                    short: false
+                    held: true
+                  amounts:
+                    total: 2600000
+        '400':
+          description: Error with code `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_parameter
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with one of the codes `order_not_found`, `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: order_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/orders/{ref}/ship:
+    post:
+      operationId: shipSiteOrder
+      tags:
+      - Orders
+      summary: Ship order units
+      description: 'Ships units and records the outflow in the 360 stock ledger (kardex) in a single operation.
+        `{ref}` in the path is the order number (`POST /v1/site/orders/1001/ship`), and `ref` in the body
+        is your site''s identifier for this shipment (for example `ship-1001-1`). Reusing the same body
+        `ref` with different rows or quantities returns `ref_reused`.'
+      x-scope: site
+      parameters:
+      - *id005
+      - *id003
+      requestBody: &id006
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - ref
+              - lines
+              properties:
+                ref:
+                  type: string
+                  maxLength: 100
+                  description: Your site's identifier for the shipment or return, not the order
+                    number (the order number is the path's `{ref}`). Repeating it with the same rows
+                    and quantities changes nothing.
+                lines:
+                  type: array
+                  minItems: 1
+                  items: *id004
+            example:
+              ref: ship-1001-1
+              lines:
+              - row: '1201'
+                quantity: 1
+      x-errors:
+      - invalid_lines
+      - invalid_ref
+      - key_reused
+      - not_posted
+      - order_line_not_found
+      - order_not_found
+      - ref_reused
+      - site_not_found
+      - too_many
+      responses:
+        '200': &id007
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    type: object
+                    properties:
+                      order:
+                        type: string
+                      ref:
+                        type: string
+                      kind:
+                        type: string
+                        enum:
+                        - ship
+                        - return
+              example:
+                status: ok
+                data:
+                  order: '1001'
+                  ref: ship-1001-1
+                  kind: ship
+        '400':
+          description: Error with one of the codes `idempotency_key_required`, `invalid_lines`,
+            `invalid_parameter`, `invalid_ref`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: idempotency_key_required
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with one of the codes `order_line_not_found`, `order_not_found`,
+            `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: order_line_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: Error with one of the codes `key_reused`, `not_posted`, `ref_reused`,
+            `too_many`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: key_reused
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/orders/{ref}/return:
+    post:
+      operationId: returnSiteOrder
+      tags:
+      - Orders
+      summary: Return shipped units
+      description: 'Returns shipped units to stock; a row''s total returns cannot exceed what was shipped
+        for it. `{ref}` in the path is the order number, and `ref` in the body is your site''s identifier
+        for this return (for example `return-1001-1`).'
+      x-scope: site
+      parameters:
+      - *id005
+      - *id003
+      requestBody: *id006
+      x-errors:
+      - invalid_lines
+      - invalid_ref
+      - key_reused
+      - not_posted
+      - order_line_not_found
+      - order_not_found
+      - ref_reused
+      - site_not_found
+      - too_many
+      responses:
+        '200': *id007
+        '400':
+          description: Error with one of the codes `idempotency_key_required`, `invalid_lines`,
+            `invalid_parameter`, `invalid_ref`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: idempotency_key_required
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with one of the codes `order_line_not_found`, `order_not_found`,
+            `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: order_line_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: Error with one of the codes `key_reused`, `not_posted`, `ref_reused`,
+            `too_many`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: key_reused
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/orders/{ref}/cancel:
+    post:
+      operationId: cancelSiteOrder
+      tags:
+      - Orders
+      summary: Cancel unshipped units
+      description: Cancels unshipped units; if `lines` is omitted, all unshipped units are
+        cancelled.
+      x-scope: site
+      parameters:
+      - *id005
+      - *id003
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                lines:
+                  type: array
+                  minItems: 1
+                  items: *id004
+            example:
+              lines:
+              - row: '1201'
+                quantity: 1
+      x-errors:
+      - invalid_lines
+      - key_reused
+      - order_line_not_found
+      - order_not_found
+      - site_not_found
+      - too_many
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    type: object
+                    properties:
+                      order:
+                        type: string
+                      cancelled:
+                        type: object
+                        additionalProperties:
+                          type: integer
+              example:
+                status: ok
+                data:
+                  order: '1001'
+                  cancelled:
+                    '1201': 1
+        '400':
+          description: Error with one of the codes `idempotency_key_required`, `invalid_lines`,
+            `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: idempotency_key_required
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with one of the codes `order_line_not_found`, `order_not_found`,
+            `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: order_line_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: Error with one of the codes `key_reused`, `too_many`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: key_reused
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/stock-notices:
+    get:
+      operationId: listSiteStockNotices
+      tags:
+      - Stock notices
+      summary: List stock notices after an ID
+      description: 'For a site that missed webhooks: stock notices after `after` (a notice ID), in ID
+        order. `notice_id` (a number) is the `data.notice_id` of the `site.stock` webhook, not the event
+        ID (`id`, prefixed `evt_`, which is only for detecting duplicate deliveries); set `after` to the
+        largest `notice_id` you have seen. Acknowledgement is by `row` and `version`, not by ID. Keep
+        each row''s latest `version` and ignore lower versions. Integration trial mode notices are not
+        listed here. In observe mode («حالت مشاهده») this list is empty and nothing in it is applied;
+        turning observe mode on voids everything not yet acknowledged.'
+      x-scope: site
+      parameters:
+      - name: after
+        in: query
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 200
+      x-errors:
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SiteStockNotice'
+                  has_more:
+                    type: boolean
+              example:
+                status: ok
+                data:
+                - notice_id: 77
+                  row: '1201'
+                  version: 3
+                  quantity: 4
+                  at: '2026-11-30T10:02:11+03:30'
+                  acked: false
+                has_more: false
+        '400':
+          description: Error with code `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_parameter
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/stock-notices/ack:
+    post:
+      operationId: ackSiteStockNotice
+      tags:
+      - Stock notices
+      summary: Acknowledge a row's stock version
+      description: 'The site reports that it has applied version `version` of the row''s stock. Acknowledging
+        an older version changes nothing (`applied: false`). Until it is acknowledged, a stock decrease
+        is unknown («نامعلوم»), and the integration holds back increases on other channels behind it.'
+      x-scope: site
+      parameters:
+      - *id003
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - row
+              - version
+              properties:
+                row:
+                  type: string
+                version:
+                  type: integer
+                  minimum: 1
+            example:
+              row: '1201'
+              version: 3
+      x-errors:
+      - invalid_version
+      - key_reused
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    type: object
+                    properties:
+                      applied:
+                        type: boolean
+                      current_version:
+                        type:
+                        - integer
+                        - 'null'
+              example:
+                status: ok
+                data:
+                  applied: true
+                  current_version: 3
+        '400':
+          description: Error with one of the codes `idempotency_key_required`, `invalid_parameter`,
+            `invalid_version`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: idempotency_key_required
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: Error with code `key_reused`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: key_reused
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/disconnect:
+    post:
+      operationId: disconnectSite
+      tags:
+      - Site
+      summary: Disconnect the site
+      description: Revokes the site connection keys, turns the webhook off and disables Edit site
+        from Seller 360 («ویرایش سایت از سلر ۳۶۰»); rows and orders are kept. After the response,
+        the key no longer works.
+      x-scope: site
+      parameters:
+      - *id008
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+            example: {}
+      x-errors:
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    type: object
+                    properties:
+                      disconnected:
+                        type: boolean
+              example:
+                status: ok
+                data:
+                  disconnected: true
+        '400':
+          description: Error with one of the codes `idempotency_key_required`, `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: idempotency_key_required
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/prices:
+    get:
+      operationId: listSitePrices
+      tags:
+      - Prices
+      summary: List announced prices
+      description: 'The rows'' price versions; with `pending=1`, only those the site has not acknowledged
+        yet (the recovery list for a site that missed webhooks). The `pending=1` list shrinks with every
+        acknowledgement: if you acknowledge page 1 and then read page 2, the rows that moved forward are
+        skipped. So either read all pages first and then acknowledge, or after each round of acknowledgements
+        read again from page 1 until the list is empty. In observe mode («حالت مشاهده») this list is empty
+        and nothing in it is applied; turning observe mode on voids everything not yet acknowledged.'
+      x-scope: site
+      parameters:
+      - name: pending
+        in: query
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+      - $ref: '#/components/parameters/page'
+      - $ref: '#/components/parameters/size'
+      x-errors:
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SitePrice'
+                  pager:
+                    $ref: '#/components/schemas/Pager'
+              example:
+                status: ok
+                data:
+                - &id009
+                  row: '1201'
+                  version: 5
+                  regular_price: 12500000
+                  sale_price: 11900000
+                  sale_from: '2026-12-01T00:00:00+03:30'
+                  sale_to: '2026-12-08T00:00:00+03:30'
+                pager:
+                  page: 1
+                  item_per_page: 500
+                  total_pages: 1
+                  total_rows: 1
+        '400':
+          description: Error with code `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_parameter
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/prices/ack:
+    post:
+      operationId: ackSitePrice
+      tags:
+      - Prices
+      summary: Acknowledge a row's price
+      description: 'The site reports that it has applied version `version` of the row''s price. Only acknowledging
+        the latest version records the row''s price in the panel (`applied: true`). A 200 response to
+        the webhook is not proof that the price was applied; only this acknowledgement is.'
+      x-scope: site
+      parameters:
+      - $ref: '#/components/parameters/idempotency_key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - row
+              - version
+              properties:
+                row:
+                  type: string
+                version:
+                  type: integer
+                  minimum: 1
+            example:
+              row: '1201'
+              version: 5
+      x-errors:
+      - invalid_version
+      - key_reused
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    type: object
+                    properties:
+                      applied:
+                        type: boolean
+                      current_version:
+                        type:
+                        - integer
+                        - 'null'
+              example:
+                status: ok
+                data:
+                  applied: true
+                  current_version: 5
+        '400':
+          description: Error with one of the codes `idempotency_key_required`, `invalid_parameter`,
+            `invalid_version`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: idempotency_key_required
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: Error with code `key_reused`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: key_reused
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/order-history:
+    put:
+      operationId: putSiteOrderHistory
+      tags:
+      - Order history
+      summary: Import past orders
+      description: 'Orders the site created before `history_before` (from `GET /v1/site/me`: the time
+        of the site''s first request) are recorded for display only, in Sales («فروش») and reports; no
+        hold, shipment, stock document, message or command is created for them, and they do not appear
+        in Orders and shipping commitments («سفارش‌ها و تعهد ارسال»). An order created before this time
+        is always a past order, even if it is paid later. On the first import the site sends the orders
+        paid in the `history_days` days before this time (for unpaid orders: created in that window),
+        and afterwards resends any status change or refund of those same orders with no time limit. An
+        order created at or after `history_before`, and any order while `history_before` is not yet set,
+        is rejected with code `not_history`.
+
+
+        Each order is a complete snapshot: lines, amounts in rials together with the order''s own currency,
+        and refunds. An amount that could not be converted is `null`; in that case all amounts of the
+        order, its lines and its refunds are recorded as unknown and are left out of sales and profit
+        totals. An omitted amount is zero. Each line''s quantity is 0 to 1,000,000, each amount 0 to 1,000,000,000,000,000
+        rials, and each order has at most 100 refunds; an order outside these limits alone gets `invalid`.
+        `version` is a number that increases with every change to the order, and only a newer version
+        replaces the recorded one. Do not send any buyer information.
+
+
+        Each order''s result is one of `saved`, `duplicate` (the same version is already recorded), `stale`
+        (a newer version is recorded), `live_wins` (this order was recorded through payment confirmation
+        and is a live order; the past snapshot was discarded) and `invalid` with a reason code. An order
+        recorded as a past order becomes a live order once it is recorded through payment confirmation.
+        Each request accepts 1 to 50 orders and at most 500 lines in total.'
+      x-scope: site
+      parameters:
+      - $ref: '#/components/parameters/idempotency_key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - orders
+              properties:
+                orders:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    $ref: '#/components/schemas/SitePastOrder'
+            example:
+              orders:
+              - ref: '987'
+                version: 1764500000000001
+                status: completed
+                created_at: '2026-10-02T11:20:00+03:30'
+                paid_at: '2026-10-02T11:24:00+03:30'
+                completed_at: '2026-10-04T09:00:00+03:30'
+                modified_at: '2026-10-20T16:05:00+03:30'
+                currency: IRT
+                amounts:
+                  total: 3100000
+                  subtotal: 3000000
+                  discount_total: 0
+                  shipping_total: 100000
+                  tax_total: 0
+                  fee_total: 0
+                  payment_method: zarinpal
+                  payment_title: درگاه زرین‌پال
+                  shipping_method: پست
+                lines:
+                - line_id: '5501'
+                  row: '1201'
+                  group: '120'
+                  sku: PE1
+                  title: کالای نمونه
+                  quantity: 2
+                  subtotal: 3000000
+                  total: 3000000
+                refunds:
+                - id: '990'
+                  amount: 1500000
+                  created_at: '2026-10-20T16:05:00+03:30'
+                  lines:
+                  - line_id: '5501'
+                    quantity: 1
+      x-errors:
+      - invalid_orders
+      - key_reused
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    $ref: '#/components/schemas/SitePastOrdersWritten'
+              example:
+                status: ok
+                data:
+                  orders:
+                  - ref: '987'
+                    result: saved
+                  - ref: '988'
+                    result: live_wins
+                  - ref: '989'
+                    result: invalid
+                    code: invalid_time
+                  counts:
+                    saved: 1
+                    duplicate: 0
+                    stale: 0
+                    live_wins: 1
+                    invalid: 1
+        '400':
+          description: Error with one of the codes `idempotency_key_required`, `invalid_orders`,
+            `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_orders
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: Error with code `key_reused`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: key_reused
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/order-commands:
+    get:
+      operationId: listSiteOrderCommands
+      tags:
+      - Order commands
+      summary: List pending order commands
+      description: Shipped («ارسال شد») and Cancel («لغو») commands whose result the site has not
+        reported yet (the recovery list). In observe mode («حالت مشاهده») this list is empty and
+        nothing in it is applied; turning observe mode on voids everything not yet acknowledged.
+      x-scope: site
+      parameters:
+      - name: state
+        in: query
+        schema:
+          type: string
+          enum:
+          - pending
+          default: pending
+      x-errors:
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SiteOrderCommandRow'
+              example:
+                status: ok
+                data:
+                - command: cmd_3f9b2a7c41d0e5aa
+                  order: '1001'
+                  action: ship
+                  lines: null
+                  state: pending
+                  reason: null
+                  created_at: '2026-11-30T10:02:11+03:30'
+        '400':
+          description: Error with code `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_parameter
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with code `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/order-commands/{command}/result:
+    post:
+      operationId: postSiteOrderCommandResult
+      tags:
+      - Order commands
+      summary: Report an order command result
+      description: After reporting the shipment or cancellation of all units through the usual
+        endpoints (`ship`, `cancel`), the site reports the result as `done`; the command becomes
+        Done («انجام شد») only when both have arrived. If the site does not carry out the command
+        (for example, the order was already cancelled, or only part of a WooCommerce order was
+        requested), it reports `refused` with a formal Persian reason, which is shown in the panel.
+      x-scope: site
+      parameters:
+      - name: command
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 40
+        description: The command ID (`command`).
+      - *id008
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - status
+              properties:
+                status:
+                  type: string
+                  enum:
+                  - done
+                  - refused
+                reason:
+                  type: string
+                  maxLength: 300
+            example:
+              status: refused
+              reason: این سفارش پیش‌تر در سایت لغو شده است.
+      x-errors:
+      - invalid_result
+      - command_not_found
+      - command_closed
+      - key_reused
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    $ref: '#/components/schemas/SiteOrderCommandRow'
+              example:
+                status: ok
+                data:
+                  command: cmd_3f9b2a7c41d0e5aa
+                  order: '1001'
+                  action: ship
+                  lines: null
+                  state: refused
+                  reason: این سفارش پیش‌تر در سایت لغو شده است.
+                  created_at: '2026-11-30T10:02:11+03:30'
+        '400':
+          description: Error with one of the codes `invalid_result`, `idempotency_key_required`,
+            `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_result
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: Error with one of the codes `command_not_found`, `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: command_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: Error with one of the codes `command_closed`, `key_reused`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: command_closed
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+webhooks:
+  site.stock:
+    post:
+      summary: A row's new stock
+      description: A row's new allocation, absolute and versioned. After applying it, acknowledge it
+        with `POST /v1/site/stock-notices/ack` using the same `data.row` and `data.version`. Ignore
+        a message whose `version` is lower than the version you hold. The event `id` (a string
+        prefixed `evt_`) is for detecting duplicate deliveries, and `data.notice_id` (a number) is
+        the notice number used in `GET /v1/site/stock-notices?after=`; do not use one in place of
+        the other.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - id
+              - type
+              - created_at
+              - panel_id
+              - livemode
+              - data
+              properties:
+                id:
+                  type: string
+                type:
+                  const: site.stock
+                created_at:
+                  type: string
+                  format: date-time
+                panel_id:
+                  type: integer
+                livemode:
+                  type: boolean
+                data:
+                  $ref: '#/components/schemas/SiteStockEvent'
+            example:
+              id: evt_2bx
+              type: site.stock
+              created_at: '2026-11-30T10:02:11+03:30'
+              panel_id: 42
+              livemode: true
+              data:
+                notice_id: 77
+                row: '1201'
+                version: 3
+                quantity: 4
+                at: '2026-11-30T10:02:11+03:30'
+      responses:
+        2XX:
+          description: Received. Any other response, or no response within 10 seconds, causes a
+            retry.
+  site.order_short:
+    post:
+      summary: Order with a stock shortfall
+      description: An order was paid after its hold expired, and stock for part of it was sold on
+        another channel in the meantime.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - id
+              - type
+              - created_at
+              - panel_id
+              - livemode
+              - data
+              properties:
+                id:
+                  type: string
+                type:
+                  const: site.order_short
+                created_at:
+                  type: string
+                  format: date-time
+                panel_id:
+                  type: integer
+                livemode:
+                  type: boolean
+                data:
+                  $ref: '#/components/schemas/SiteOrderShortEvent'
+            example:
+              id: evt_2bx
+              type: site.order_short
+              created_at: '2026-11-30T10:02:11+03:30'
+              panel_id: 42
+              livemode: true
+              data:
+                order: '1001'
+                lines:
+                - row: '1201'
+                  quantity: 2
+                  short: true
+      responses:
+        2XX:
+          description: Received. Any other response, or no response within 10 seconds, causes a
+            retry.
+  site.price:
+    post:
+      summary: A row's new price
+      description: A row's complete, versioned price set; apply only a version newer than the one
+        you have applied, and acknowledge it with `POST /v1/site/prices/ack`. Sent only to a site
+        that has accepted `price`.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - id
+              - type
+              - created_at
+              - panel_id
+              - livemode
+              - data
+              properties:
+                id:
+                  type: string
+                type:
+                  const: site.price
+                created_at:
+                  type: string
+                  format: date-time
+                panel_id:
+                  type: integer
+                livemode:
+                  type: boolean
+                data:
+                  $ref: '#/components/schemas/SitePrice'
+            example:
+              id: evt_2bx
+              type: site.price
+              created_at: '2026-11-30T10:02:11+03:30'
+              panel_id: 42
+              livemode: true
+              data: *id009
+      responses:
+        2XX:
+          description: Received. Any other response, or no response within 10 seconds, causes a
+            retry.
+  site.order_command:
+    post:
+      summary: Shipped or Cancel order command
+      description: A Shipped («ارسال شد») or Cancel («لغو») command for an order. Change the order's
+        status on your site, report the shipment or cancellation of the units with `ship` or
+        `cancel`, then send the result with `POST /v1/site/order-commands/{command}/result`. Sent
+        only to a site that has accepted `order_command`.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - id
+              - type
+              - created_at
+              - panel_id
+              - livemode
+              - data
+              properties:
+                id:
+                  type: string
+                type:
+                  const: site.order_command
+                created_at:
+                  type: string
+                  format: date-time
+                panel_id:
+                  type: integer
+                livemode:
+                  type: boolean
+                data:
+                  $ref: '#/components/schemas/SiteOrderCommand'
+            example:
+              id: evt_2bx
+              type: site.order_command
+              created_at: '2026-11-30T10:02:11+03:30'
+              panel_id: 42
+              livemode: true
+              data:
+                command: cmd_3f9b2a7c41d0e5aa
+                order: '1001'
+                action: ship
+                lines: null
+      responses:
+        2XX:
+          description: Received. Any other response, or no response within 10 seconds, causes a
+            retry.
+  site.ping:
+    post:
+      summary: Test message
+      description: Sent by the Send test message («ارسال پیام آزمایشی») button in the site panel's
+        Connection settings («تنظیمات اتصال»).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - id
+              - type
+              - created_at
+              - panel_id
+              - livemode
+              - data
+              properties:
+                id:
+                  type: string
+                type:
+                  const: site.ping
+                created_at:
+                  type: string
+                  format: date-time
+                panel_id:
+                  type: integer
+                livemode:
+                  type: boolean
+                data:
+                  type: object
+                  properties:
+                    message:
+                      type: string
+            example:
+              id: evt_2bx
+              type: site.ping
+              created_at: '2026-11-30T10:02:11+03:30'
+              panel_id: 42
+              livemode: true
+              data:
+                message: پیام آزمایشی سلر ۳۶۰
+      responses:
+        2XX:
+          description: Received. Any other response, or no response within 10 seconds, causes a
+            retry.
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: The site connection key («کلید اتصال سایت») with the `site` scope.
+  parameters:
+    idempotency_key:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 255
+      description: 'The idempotency key for this change; send a new key for every new change. Repeating
+        the same request returns the first response with an `Idempotent-Replayed: true` header.'
+    cart:
+      name: cart
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 100
+      description: The cart's key on your site.
+    ref:
+      name: ref
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 64
+      description: 'The order number on your site (the same as `order` in `confirm`). In `ship` and `return`,
+        the path''s `ref` is the order number and the body''s `ref` is the shipment or return identifier;
+        they are not the same.'
+    page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    size:
+      name: size
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 50
+  responses:
+    gate_401:
+      description: Gateway error with one of the codes missing_api_key, invalid_api_key.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    gate_403:
+      description: Gateway error with one of the codes https_required, scope_missing,
+        panel_unavailable, module_inactive.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    gate_429:
+      description: Gateway error with code rate_limited.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      required:
+      - status
+      - error
+      properties:
+        status:
+          const: error
+        error:
+          type: object
+          required:
+          - code
+          - message
+          - doc_url
+          - request_id
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+              description: A formal Persian message for the seller.
+            doc_url:
+              type: string
+            request_id:
+              type: string
+            detail:
+              type: string
+            context:
+              type: object
+              description: Details of the refusal, for example each line's status (`lines`) in a
+                `short` error.
+    SiteErrorCode:
+      type: string
+      description: Error codes of the `/v1/site/` paths. Each code has its own Persian message. The
+        codes `invalid_name`, `integration_off`, `invalid_price`, `invalid_action` and `refused`
+        occur only in the Seller 360 panel; no `/v1/site/` path returns them.
+      enum:
+      - invalid_lines
+      - invalid_stage
+      - invalid_key
+      - invalid_order
+      - invalid_ref
+      - invalid_rows
+      - invalid_version
+      - invalid_request_key
+      - site_not_found
+      - not_found
+      - order_not_found
+      - order_line_not_found
+      - short
+      - too_many
+      - key_reused
+      - ref_reused
+      - not_posted
+      - invalid_accepts
+      - invalid_result
+      - command_not_found
+      - command_closed
+      - invalid_orders
+    Pager:
+      type: object
+      properties:
+        page:
+          type: integer
+        item_per_page:
+          type: integer
+        total_pages:
+          type: integer
+        total_rows:
+          type: integer
+    SiteMe:
+      type: object
+      required:
+      - panel_id
+      - name
+      - site_url
+      - host
+      - holds
+      - integration_trial
+      - writes_enabled
+      - observe
+      - accepts
+      - counts
+      properties:
+        panel_id:
+          type: integer
+        name:
+          type: string
+        site_url:
+          type: string
+        host:
+          type: string
+        holds:
+          type: object
+          properties:
+            hold_from:
+              type: string
+              enum:
+              - checkout
+              - cart
+            cart_minutes:
+              type: integer
+              description: 'Cart hold duration in minutes, counted from the last `stage: cart` hold.'
+            checkout_minutes:
+              type: integer
+              description: 'Checkout hold duration in minutes (5 to 60), counted from the `stage: checkout`
+                hold. This is the Seller 360 hold window, not the shop''s own payment window (for example
+                WooCommerce''s Hold stock («نگه‌داشتن موجودی») for unpaid orders); the two are counted
+                separately. If the buyer pays after this window ends, `confirm` holds again at that moment,
+                and if the units were sold in the meantime, the order gets a stock shortfall («کسری موجودی»,
+                `short`). To avoid this, set this window equal to or longer than the shop''s payment window.'
+        integration_trial:
+          type: boolean
+        writes_enabled:
+          type: boolean
+        panel_name:
+          type: string
+          description: The panel's name in Seller 360.
+        observe:
+          type: boolean
+          description: 'Observe mode («حالت مشاهده»): the site makes no holds and no pre-payment checks,
+            and Seller 360 sends the site no stock, prices or order commands; rows, orders, shipments,
+            cancellations and returns are still received. A panel created by one-click connection starts
+            in this mode.'
+        accepts:
+          type: array
+          items:
+            type: string
+            enum:
+            - price
+            - order_command
+          description: What the site has declared it applies (`PUT /v1/site/me`).
+        currency:
+          type:
+          - string
+          - 'null'
+          description: The shop currency the site has declared.
+        not_accepted:
+          type: object
+          description: 'Capabilities Seller 360 does not accept from this site, with the reason for each;
+            empty means nothing is blocked. Currently only `price` with code `unknown_currency`: the declared
+            currency (`currency`) is not recognised, so `price` is dropped from `accepts` until the site
+            corrects its currency.'
+          additionalProperties:
+            type: object
+            required:
+            - code
+            - message
+            properties:
+              code:
+                type: string
+                enum:
+                - unknown_currency
+              message:
+                type: string
+        counts:
+          type: object
+          properties:
+            rows:
+              type: integer
+            paired:
+              type: integer
+              description: Number of linked rows, including rows whose link the seller approved in
+                Link to 360 catalogue («پیوند با کاتالوگ ۳۶۰») and rows from which a 360 variant was
+                created. Suggestions awaiting approval are not counted.
+            unpaired:
+              type: integer
+              description: Number of unlinked rows, including rows whose link suggestion is awaiting
+                approval.
+            suggested:
+              type: integer
+              description: Number of rows for which a 360 variant has been suggested and whose link
+                is awaiting the seller's approval in Link to 360 catalogue («پیوند با کاتالوگ ۳۶۰»).
+                These rows are also counted in `unpaired`.
+            conflict:
+              type: integer
+            orders:
+              type: integer
+          description: Counts of all rows, linked rows, unlinked rows, suggestions awaiting
+            approval, rows with a conflict in the last link check, and orders.
+        last_request_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        last_webhook_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: The last webhook message the site received successfully.
+        account:
+          type: object
+          properties:
+            name:
+              type: string
+        panel_url:
+          type:
+          - string
+          - 'null'
+          description: The panel's URL in Seller 360.
+        history_before:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: The time of the site's first request with this panel's connection key; set
+            once and never changed afterwards. `null` until the first request. An order the site
+            created before this time is a past order and is recorded for display only, through `PUT
+            /v1/site/order-history`, not through holds and payment confirmation. Before it starts
+            sending past orders, and before each page, the site reads this value from this response
+            and never uses any other time in its place.
+        history_days:
+          type: integer
+          description: How many days before `history_before` are covered by the first import of past
+            orders.
+        plugin_latest:
+          type:
+          - string
+          - 'null'
+          description: The latest version of the Seller 360 WooCommerce plugin. A plugin with an
+            older version runs the WordPress update check immediately. `null` if no signed version
+            is available.
+    SitePastOrder:
+      type: object
+      description: A complete snapshot of a past order, with no buyer information.
+      required:
+      - ref
+      - version
+      - status
+      - created_at
+      - lines
+      properties:
+        ref:
+          type: string
+          maxLength: 64
+          description: The order number on the site; the same number that payment confirmation is
+            sent with.
+        version:
+          type: integer
+          minimum: 1
+          description: This snapshot's version; it increases with every change to the order, and
+            only a newer version is recorded.
+        status:
+          type: string
+          maxLength: 30
+          description: 'The site''s own status, as is. In reports, `completed` counts as shipped, `processing`
+            as paid, `on-hold` with a payment time as paid, `cancelled` and `failed` as cancelled, and
+            `refunded` as refunded; `pending` and unpaid orders are not sales. Any other site status with
+            a payment time counts as paid.'
+        created_at:
+          type: string
+          format: date-time
+        paid_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        completed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        modified_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        currency:
+          type: string
+          description: The order's own currency; amounts were converted from this currency to rials.
+        amounts:
+          type: object
+          description: Amounts in rials (`null` if not converted) and methods.
+          properties:
+            total:
+              type:
+              - integer
+              - 'null'
+              minimum: 0
+              maximum: 1000000000000000
+            subtotal:
+              type:
+              - integer
+              - 'null'
+              minimum: 0
+              maximum: 1000000000000000
+            discount_total:
+              type:
+              - integer
+              - 'null'
+              minimum: 0
+              maximum: 1000000000000000
+            shipping_total:
+              type:
+              - integer
+              - 'null'
+              minimum: 0
+              maximum: 1000000000000000
+            tax_total:
+              type:
+              - integer
+              - 'null'
+              minimum: 0
+              maximum: 1000000000000000
+            fee_total:
+              type:
+              - integer
+              - 'null'
+              minimum: 0
+              maximum: 1000000000000000
+            payment_method:
+              type: string
+            payment_title:
+              type: string
+            shipping_method:
+              type: string
+        lines:
+          type: array
+          items:
+            type: object
+            required:
+            - line_id
+            - quantity
+            properties:
+              line_id:
+                type: string
+                description: The order line's ID on the site; refunds refer to the line by this ID.
+              row:
+                type:
+                - string
+                - 'null'
+                description: The product row's ID (the variation, or the product itself if it has no
+                  variations), even if this row is not registered today or not yet linked to a 360
+                  variant.
+              group:
+                type:
+                - string
+                - 'null'
+                description: The parent product ID of a variation.
+              sku:
+                type: string
+              title:
+                type: string
+              quantity:
+                type: integer
+                minimum: 0
+                maximum: 1000000
+              subtotal:
+                type:
+                - integer
+                - 'null'
+                minimum: 0
+                maximum: 1000000000000000
+                description: Line amount before discount, in rials.
+              total:
+                type:
+                - integer
+                - 'null'
+                minimum: 0
+                maximum: 1000000000000000
+                description: Line amount after discount, in rials; refunds are not deducted from it.
+        refunds:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              amount:
+                type:
+                - integer
+                - 'null'
+                minimum: 0
+                maximum: 1000000000000000
+                description: Refund amount in rials.
+              created_at:
+                type: string
+                format: date-time
+              lines:
+                type: array
+                items:
+                  type: object
+                  required:
+                  - line_id
+                  - quantity
+                  properties:
+                    line_id:
+                      type: string
+                    quantity:
+                      type: integer
+                      minimum: 0
+                      maximum: 1000000
+    SitePastOrdersWritten:
+      type: object
+      properties:
+        orders:
+          type: array
+          items:
+            type: object
+            required:
+            - ref
+            - result
+            properties:
+              ref:
+                type:
+                - string
+                - 'null'
+              result:
+                type: string
+                enum:
+                - saved
+                - duplicate
+                - stale
+                - live_wins
+                - invalid
+              code:
+                type: string
+                enum:
+                - invalid_order
+                - invalid_ref
+                - invalid_version
+                - invalid_status
+                - invalid_time
+                - invalid_amount
+                - invalid_lines
+                - invalid_refunds
+                - not_history
+                description: Reason the order was rejected, only for `invalid`. `not_history` means
+                  the order was created at or after `history_before`, or `history_before` is not set
+                  yet.
+        counts:
+          type: object
+          description: Number of orders per result.
+    SiteRowInput:
+      type: object
+      required:
+      - id
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        group:
+          type: string
+          maxLength: 64
+        title:
+          type: string
+        sku:
+          type: string
+          maxLength: 100
+        image:
+          type: string
+        active:
+          type: boolean
+          default: true
+        price:
+          $ref: '#/components/schemas/SitePriceInput'
+    SiteRow:
+      type: object
+      required:
+      - id
+      - group
+      - title
+      - sku
+      - image
+      - active
+      - paired
+      - stock
+      - stock_version
+      properties:
+        id:
+          type: string
+        group:
+          type:
+          - string
+          - 'null'
+        title:
+          type: string
+        sku:
+          type: string
+        image:
+          type: string
+        active:
+          type: boolean
+        paired:
+          type: boolean
+        stock:
+          type:
+          - integer
+          - 'null'
+        stock_version:
+          type: integer
+    SiteRowsWritten:
+      type: object
+      description: Number of rows written and the link status of the site's rows. The link
+        suggestion rule suggests a 360 variant for each row. A suggested link is recorded only after
+        the seller approves it in the Seller 360 panel.
+      properties:
+        written:
+          type: integer
+        paired:
+          type: integer
+        conflict:
+          type: integer
+        unpaired:
+          type: integer
+          description: Unlinked rows without a conflict, including rows whose link suggestion is
+            awaiting approval.
+        suggested:
+          type: integer
+          description: Rows whose link suggestion is awaiting the seller's approval.
+    SiteAvailability:
+      type: object
+      required:
+      - row
+      - known
+      properties:
+        row:
+          type: string
+        known:
+          type: boolean
+        paired:
+          type: boolean
+        available:
+          type:
+          - integer
+          - 'null'
+          description: The site's allocation of this row. Empty for a row with independent stock
+            («موجودی مستقل»).
+        independent:
+          type: boolean
+          description: 'Only for a row with independent stock («موجودی مستقل»), and always `true`. Seller
+            360 does not change this row''s stock, and its sales are not deducted from the 360 stock ledger
+            (kardex); the site''s own stock is authoritative.'
+    SiteVerdict:
+      type: object
+      properties:
+        row:
+          type: string
+        quantity:
+          type: integer
+        available:
+          type:
+          - integer
+          - 'null'
+          description: Units the site can sell now. `null` only in a hold response in observe mode
+            («حالت مشاهده», `observe`), because stock is not measured; do not treat `null` as zero.
+        why:
+          type: string
+          enum:
+          - ''
+          - short
+          - unpaired
+          - unknown_row
+          - oversold
+    SiteHoldAnswer:
+      type: object
+      properties:
+        held:
+          type: boolean
+        observe:
+          type: boolean
+          description: Only in observe mode («حالت مشاهده»), and always `true`; nothing was held,
+            `held` is `false`, `expires_at` is omitted and each line's `available` is `null`.
+        expires_at:
+          type: string
+          format: date-time
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/SiteVerdict'
+    SiteConfirmAnswer:
+      type: object
+      properties:
+        order:
+          type: string
+        lines:
+          type: array
+          items:
+            allOf:
+            - $ref: '#/components/schemas/SiteVerdict'
+            - type: object
+              properties:
+                short:
+                  type: boolean
+    SiteOrderAmounts:
+      type: object
+      description: Amounts in rials and methods; never buyer information.
+      properties:
+        total:
+          type: integer
+        subtotal:
+          type: integer
+        discount_total:
+          type: integer
+        shipping_total:
+          type: integer
+        tax_total:
+          type: integer
+        fee_total:
+          type: integer
+        payment_method:
+          type: string
+        payment_title:
+          type: string
+        shipping_method:
+          type: string
+    SiteCart:
+      type: object
+      properties:
+        key:
+          type: string
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              row:
+                type: string
+              quantity:
+                type: integer
+              stage:
+                type: string
+                enum:
+                - cart
+                - checkout
+                - order
+                - closed
+                - expired
+              expires_at:
+                type:
+                - string
+                - 'null'
+              order:
+                type:
+                - string
+                - 'null'
+    SiteOrderLine:
+      type: object
+      required:
+      - row
+      - quantity
+      - shipped
+      - cancelled
+      - returned
+      - short
+      - held
+      properties:
+        row:
+          type: string
+        quantity:
+          type:
+          - integer
+          - 'null'
+        shipped:
+          type: integer
+        cancelled:
+          type: integer
+        returned:
+          type: integer
+        short:
+          type: boolean
+        held:
+          type: boolean
+    SiteOrder:
+      type: object
+      required:
+      - order
+      - short
+      - lines
+      - amounts
+      properties:
+        order:
+          type: string
+        short:
+          type: boolean
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/SiteOrderLine'
+        amounts:
+          $ref: '#/components/schemas/SiteOrderAmounts'
+    SiteStockNotice:
+      type: object
+      required:
+      - notice_id
+      - row
+      - version
+      - quantity
+      - at
+      - acked
+      properties:
+        notice_id:
+          type: integer
+        row:
+          type: string
+        version:
+          type: integer
+        quantity:
+          type: integer
+        at:
+          type: string
+          format: date-time
+        acked:
+          type: boolean
+    SiteStockEvent:
+      type: object
+      required:
+      - notice_id
+      - row
+      - version
+      - quantity
+      - at
+      properties:
+        notice_id:
+          type: integer
+          description: The stock notice number, the same as `notice_id` in `GET
+            /v1/site/stock-notices`; not the same as the event `id` (`evt_…`).
+        row:
+          type: string
+        version:
+          type: integer
+        quantity:
+          type: integer
+        at:
+          type: string
+          format: date-time
+    SiteOrderShortEvent:
+      type: object
+      required:
+      - order
+      - lines
+      properties:
+        order:
+          type: string
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              row:
+                type: string
+              quantity:
+                type: integer
+              short:
+                type: boolean
+    SitePriceInput:
+      type: object
+      required:
+      - version
+      description: 'The row''s current price on the site, in rials, with the version of the Seller 360
+        price the site last applied (0: none). A report whose version is lower than the announced version
+        is ignored.'
+      properties:
+        regular_price:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        sale_price:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        sale_from:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        sale_to:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        version:
+          type: integer
+          minimum: 0
+    SitePrice:
+      type: object
+      required:
+      - row
+      - version
+      - regular_price
+      - sale_price
+      - sale_from
+      - sale_to
+      description: A row's complete, versioned price set. `null` means clear. Amounts are in rials
+        and times are ISO 8601 in Tehran time.
+      properties:
+        row:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        regular_price:
+          type:
+          - integer
+          - 'null'
+        sale_price:
+          type:
+          - integer
+          - 'null'
+        sale_from:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        sale_to:
+          type:
+          - string
+          - 'null'
+          format: date-time
+    SiteOrderCommand:
+      type: object
+      required:
+      - command
+      - order
+      - action
+      - lines
+      description: A Shipped («ارسال شد», `ship`) or Cancel («لغو», `cancel`) command for an order
+        from the panel. Empty `lines` means all remaining units of the order.
+      properties:
+        command:
+          type: string
+        order:
+          type: string
+        action:
+          type: string
+          enum:
+          - ship
+          - cancel
+        lines:
+          type:
+          - array
+          - 'null'
+          items:
+            type: object
+            properties:
+              row:
+                type: string
+              quantity:
+                type: integer
+    SiteOrderCommandRow:
+      allOf:
+      - $ref: '#/components/schemas/SiteOrderCommand'
+      - type: object
+        properties:
+          state:
+            type: string
+            enum:
+            - pending
+            - done
+            - refused
+            - voided
+          reason:
+            type:
+            - string
+            - 'null'
+          created_at:
+            type: string
+            format: date-time

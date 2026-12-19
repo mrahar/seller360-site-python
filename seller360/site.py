@@ -101,13 +101,16 @@ class Site:
     def sync_rows(self, rows: Iterable[Mapping[str, Any]]) -> Dict[str, int]:
         """Register any number of rows in chunks of 500.
 
-        Returns the summed ``{written, paired, conflict, unpaired, suggested}``.
+        Returns ``{written, paired, conflict, unpaired, suggested}``: ``written``
+        summed over the calls; the other counts are the whole site's after the
+        last call (the server reports them per site, not per chunk).
         """
         totals = {name: 0 for name in ROW_COUNTS}
         for batch in chunked(rows, ROWS_PER_REQUEST):
             answer = self.client.put_rows(batch) or {}
             for name in ROW_COUNTS:
-                totals[name] += int(answer.get(name) or 0)
+                value = int(answer.get(name) or 0)
+                totals[name] = totals[name] + value if name == "written" else value
         return totals
 
     def available(self, rows: Iterable[str]) -> Dict[str, Optional[int]]:

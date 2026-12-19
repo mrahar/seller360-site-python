@@ -281,7 +281,7 @@ class RecoverTests(unittest.TestCase):
 class RowsAndAvailabilityTests(unittest.TestCase):
     """SPEC §4.1, §4.2."""
 
-    def test_sync_rows_chunks_1201_into_500_500_201_and_sums(self) -> None:
+    def test_sync_rows_chunks_1201_sums_written_keeps_last_counts(self) -> None:
         h = Harness()
         sizes: List[int] = []
 
@@ -295,7 +295,7 @@ class RowsAndAvailabilityTests(unittest.TestCase):
         totals = h.site.sync_rows(rows)
         self.assertEqual(sizes, [500, 500, 201])
         self.assertEqual(
-            totals, {"written": 1201, "paired": 3, "conflict": 6, "unpaired": 1192, "suggested": 3}
+            totals, {"written": 1201, "paired": 1, "conflict": 2, "unpaired": 198, "suggested": 1}
         )
         keys = {r.headers["Idempotency-Key"] for r in h.transport.requests}
         self.assertEqual(len(keys), 3)

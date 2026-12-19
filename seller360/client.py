@@ -162,8 +162,10 @@ class Client:
                 self._sleep(self._backoff(attempt))
                 attempt += 1
                 continue
-            if answer.status in RETRY_STATUSES and attempt < self.max_retries:
-                wait = _retry_after(answer) if answer.status == 429 else None
+            # A 409 with Retry-After is ``idempotency_in_progress``: the same key still runs.
+            busy = answer.status == 409 and _retry_after(answer) is not None
+            if (answer.status in RETRY_STATUSES or busy) and attempt < self.max_retries:
+                wait = _retry_after(answer) if answer.status == 429 or busy else None
                 self._sleep(wait if wait is not None else self._backoff(attempt))
                 attempt += 1
                 continue

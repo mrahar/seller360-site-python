@@ -85,6 +85,23 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(len(keys), 1)
         self.assertEqual(sleeper.calls, [0.6])  # 0.5 s backoff + 0.1 jitter
 
+    def test_409_in_progress_waits_retry_after_with_the_same_key(self) -> None:
+        client, transport, sleeper = make()
+        transport.queue_error(409, "idempotency_in_progress", headers={"Retry-After": "2"})
+        transport.queue_ok({"applied": True, "current_version": 3})
+        self.assertEqual(client.ack_stock("1201", 3), {"applied": True, "current_version": 3})
+        self.assertEqual(sleeper.calls, [2.0])
+        keys = {r.headers["Idempotency-Key"] for r in transport.requests}
+        self.assertEqual(len(keys), 1)
+
+    def test_plain_409_is_not_retried(self) -> None:
+        client, transport, sleeper = make()
+        transport.queue_error(409, "key_reused")
+        with self.assertRaises(ApiError) as caught:
+            client.ack_stock("1201", 3)
+        self.assertEqual(caught.exception.code, "key_reused")
+        self.assertEqual(sleeper.calls, [])
+
     def test_backoff_doubles_on_network_errors(self) -> None:
         client, transport, sleeper = make()
         transport.queue_failure().queue_failure().queue_error(502, "bad_gateway").queue_ok({})

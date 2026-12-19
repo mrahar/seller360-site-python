@@ -106,7 +106,7 @@ What it does for you:
 
 | Method | Behaviour |
 |---|---|
-| `sync_rows(rows)` | Any iterable of rows, sent in chunks of 500; returns summed `{written, paired, conflict, unpaired, suggested}`. |
+| `sync_rows(rows)` | Any iterable of rows, sent in chunks of 500; returns `{written, paired, conflict, unpaired, suggested}`: `written` summed over the calls, the other four for the whole site after the last call. |
 | `available(rows)` | `{row: int or None}` (`None` = unknown, unpaired or independent stock); chunks of 500; optional cache with `availability_ttl=` seconds. |
 | `hold_cart(cart, lines)` / `hold_checkout(cart, lines)` | `lines = [{"row", "quantity"}]`. Raises `ShortError` (with `.lines`) when a line is short. In observe mode the answer has `observe: True`. |
 | `confirm(cart, order, lines, amounts)` | Key `confirm-<order>`: a doubled payment callback never confirms twice. Short lines come back with `short: True`. |

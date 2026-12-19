@@ -28,7 +28,7 @@ The Python SDK of the **Seller 360 site channel API** (`/v1/site/` on
 pip install git+https://github.com/mrahar/seller360-site-python
 ```
 
-Pin a version with `@v0.1.0` at the end of the URL. There are no runtime
+Pin a version with `@v0.1.1` at the end of the URL. There are no runtime
 dependencies.
 
 ## Quick start

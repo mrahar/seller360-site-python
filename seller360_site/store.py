@@ -47,7 +47,11 @@ class Store(abc.ABC):
 
     @abc.abstractmethod
     def lock(self, key: str, fn: Callable[[], T]) -> T:
-        """Run ``fn`` while holding an exclusive lock on ``key`` across processes; return its result."""
+        """Run ``fn`` while holding an exclusive lock on ``key`` across processes; return its result.
+
+        A different key must be lockable inside ``fn``: the webhook lock
+        ``event:<id>`` holds ``stock:<row>``, ``price:<row>`` or ``command:<id>``.
+        """
 
     def seen(self, event_id: str) -> bool:
         """Return whether the webhook event ``event_id`` was already handled."""
@@ -142,6 +146,8 @@ class FileStore(Store):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(data, handle, separators=(",", ":"))
+                handle.flush()
+                os.fsync(handle.fileno())
             os.replace(tmp, self._path)
         except BaseException:
             if os.path.exists(tmp):
@@ -235,20 +241,34 @@ class SQLiteStore(Store):
             )
 
     def lock(self, key: str, fn: Callable[[], T]) -> T:
-        """Run ``fn`` inside ``BEGIN IMMEDIATE`` ... ``COMMIT`` (rolled back on error)."""
+        """Run ``fn`` inside ``BEGIN IMMEDIATE`` ... ``COMMIT``.
+
+        The lock is database-wide, so a nested ``lock`` (any key) runs inside
+        the same transaction. If ``fn`` or the ``COMMIT`` fails (for example
+        ``database is locked``), the transaction is rolled back before the
+        error is raised, so the connection is never left inside an open
+        transaction and the next :meth:`lock` works.
+        """
         with self._mutex:
             if self._depth:
-                return fn()
+                self._depth += 1
+                try:
+                    return fn()
+                finally:
+                    self._depth -= 1
             self._conn.execute("BEGIN IMMEDIATE")
-            self._depth += 1
+            self._depth = 1
             try:
                 result = fn()
+                self._conn.execute("COMMIT")
             except BaseException:
-                self._depth -= 1
-                self._conn.execute("ROLLBACK")
+                try:
+                    self._conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass  # no transaction left to roll back; the first error matters
                 raise
-            self._depth -= 1
-            self._conn.execute("COMMIT")
+            finally:
+                self._depth = 0
             return result
 
     def seen(self, event_id: str) -> bool:

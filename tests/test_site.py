@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
+import threading
 import unittest
 from typing import Any, Dict, List
 from urllib.parse import parse_qs
@@ -15,6 +18,7 @@ from seller360_site import (
     ShortError,
     SignatureError,
     Site,
+    SQLiteStore,
     compute_signature,
     to_site_currency,
 )
@@ -77,7 +81,7 @@ class ApplyStockTests(unittest.TestCase):
         self.assertEqual(h.store.get("stock:1201"), 3)
         self.assertEqual(h.calls(), ["POST /v1/site/stock-notices/ack"])
         self.assertEqual(h.transport.requests[0].json, {"row": "1201", "version": 3})
-        self.assertEqual(h.store.get("last_notice"), 77)
+        self.assertIsNone(h.store.get("last_notice"))  # only recover() moves the cursor
 
     def test_older_or_equal_does_not_apply_but_acks(self) -> None:
         h = Harness()
@@ -89,7 +93,7 @@ class ApplyStockTests(unittest.TestCase):
         self.assertEqual(h.stock, [])
         self.assertEqual(h.store.get("stock:1201"), 5)
         self.assertEqual(h.calls(), ["POST /v1/site/stock-notices/ack"] * 2)
-        self.assertEqual(h.store.get("last_notice"), 95)  # advances, never goes back
+        self.assertEqual(h.store.get("last_notice"), 90)  # untouched outside recover()
 
     def test_apply_price(self) -> None:
         h = Harness()
@@ -193,6 +197,48 @@ class RunCommandTests(unittest.TestCase):
         result = h.site.run_command({"command": "c5", "order": "7", "action": "cancel", "lines": None})
         self.assertEqual(result, "done")
 
+    def test_result_keys_are_deterministic(self) -> None:
+        h = Harness()
+        h.transport.queue_ok({}).queue_ok({})
+        h.site.run_command({"command": "c7", "order": "7", "action": "cancel", "lines": None})
+        self.assertEqual(h.transport.requests[1].headers["Idempotency-Key"], "cmd-result-done-c7")
+        h.refuse_with = "این سفارش پیش‌تر در سایت لغو شده است."
+        h.transport.queue_ok({})
+        h.site.run_command({"command": "c8", "order": "7", "action": "cancel", "lines": None})
+        self.assertEqual(h.transport.requests[2].headers["Idempotency-Key"], "cmd-result-refused-c8")
+
+    def test_failed_result_does_not_run_the_shop_action_again(self) -> None:
+        h = Harness()
+        command = {"command": "c9", "order": "7", "action": "ship", "lines": [{"row": "9", "quantity": 1}]}
+        h.transport.queue_ok({}).queue_error(400, "invalid_parameter")
+        with self.assertRaises(ApiError):
+            h.site.run_command(command)
+        self.assertEqual(h.store.get("command_done:c9"), 1)
+        h.transport.queue_ok({}).queue_ok({})
+        self.assertEqual(h.site.run_command(command), "done")
+        self.assertEqual(len(h.commands), 1)  # the shop action ran once
+        self.assertEqual(
+            h.calls(),
+            ["POST /v1/site/orders/7/ship", "POST /v1/site/order-commands/c9/result"] * 2,
+        )
+        keys = [r.headers["Idempotency-Key"] for r in h.transport.requests]
+        self.assertEqual(keys, ["cmd-ship-c9", "cmd-result-done-c9"] * 2)
+
+    def test_command_done_survives_a_failure_in_a_transactional_store(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            h = Harness()
+            h.store = SQLiteStore(os.path.join(tmp, "state.db"))
+            h.site.store = h.store
+            command = {"command": "c10", "order": "7", "action": "cancel", "lines": None}
+            h.transport.queue_ok({}).queue_error(400, "invalid_parameter")
+            with self.assertRaises(ApiError):
+                h.site.run_command(command)
+            self.assertEqual(h.store.get("command_done:c10"), 1)  # committed, not rolled back
+            h.transport.queue_ok({}).queue_ok({})
+            self.assertEqual(h.site.run_command(command), "done")
+            self.assertEqual(len(h.commands), 1)
+            h.store.close()
+
     def test_other_result_errors_raise(self) -> None:
         h = Harness()
         h.transport.queue_ok({}).queue_error(404, "command_not_found")
@@ -268,6 +314,52 @@ class RecoverTests(unittest.TestCase):
         self.assertEqual(
             calls[-2:], ["POST /v1/site/orders/9/cancel", "POST /v1/site/order-commands/c1/result"]
         )
+
+    def test_a_webhook_does_not_move_the_cursor_past_a_lost_notice(self) -> None:
+        h = Harness(with_price=False, with_commands=False)
+        h.store.set("last_notice", 40)
+        # Notice 41 (row A) was lost; notice 42 (row B) arrives by webhook.
+        h.transport.queue_ok({"applied": True})
+        h.site.apply_stock({"notice_id": 42, "row": "B", "version": 1, "quantity": 2})
+        self.assertEqual(h.store.get("last_notice"), 40)
+
+        def responder(req: RecordedRequest) -> TransportResponse:
+            if req.path == "/v1/site/stock-notices":
+                self.assertIn("after=40", req.query)
+                return ok(
+                    [
+                        {"notice_id": 41, "row": "A", "version": 1, "quantity": 5, "acked": False},
+                        {"notice_id": 42, "row": "B", "version": 1, "quantity": 2, "acked": True},
+                    ],
+                    has_more=False,
+                )
+            return ok({})
+
+        h.transport.responder = responder
+        self.assertEqual(h.site.recover()["stock"], 2)
+        self.assertEqual(h.stock, [("B", 2, 1), ("A", 5, 1)])  # 42 is stale on the second read
+        self.assertEqual(h.store.get("last_notice"), 42)
+
+    def test_cursor_stops_at_the_last_applied_notice(self) -> None:
+        h = Harness(with_price=False, with_commands=False)
+
+        def responder(req: RecordedRequest) -> TransportResponse:
+            if req.path == "/v1/site/stock-notices":
+                return ok(
+                    [
+                        {"notice_id": 5, "row": "a", "version": 1, "quantity": 1},
+                        {"notice_id": 6, "row": "b", "version": 1, "quantity": 1},
+                    ],
+                    has_more=False,
+                )
+            if req.path.endswith("/ack") and req.json["row"] == "b":
+                return err(400, "invalid_parameter")
+            return ok({})
+
+        h.transport.responder = responder
+        with self.assertRaises(ApiError):
+            h.site.recover()
+        self.assertEqual(h.store.get("last_notice"), 5)
 
     def test_recover_starts_after_last_notice_and_skips_optional_parts(self) -> None:
         h = Harness(with_price=False, with_commands=False)
@@ -450,6 +542,47 @@ class WebhookTests(unittest.TestCase):
         with self.assertRaises(SignatureError):
             self.deliver(h, {"id": "e7", "type": "site.ping", "data": {}}, secret="whsec_wrong")
         self.assertFalse(h.store.seen("e7"))
+
+    def test_duplicate_check_runs_inside_the_event_lock(self) -> None:
+        h = Harness()
+        locks: List[str] = []
+        real_lock = h.store.lock
+
+        def lock(key: str, fn: Any) -> Any:
+            locks.append(key)
+            if key == "event:e9":
+                # Another delivery of the same event finished while this one waited.
+                h.store.mark_seen("e9")
+            return real_lock(key, fn)
+
+        h.store.lock = lock  # type: ignore[method-assign]
+        self.deliver(h, {"id": "e9", "type": "site.order_short", "data": {"order": "1", "lines": []}})
+        self.assertEqual(h.shorts, [])
+        self.assertEqual(locks, ["event:e9"])
+
+    def test_concurrent_deliveries_dispatch_once(self) -> None:
+        h = Harness()
+        started = threading.Event()
+        release = threading.Event()
+
+        def short(data: Dict[str, Any]) -> None:
+            h.shorts.append(data)
+            started.set()
+            release.wait(5)
+
+        h.site.on_order_short = short
+        event = {"id": "e10", "type": "site.order_short", "data": {"order": "1", "lines": []}}
+        first = threading.Thread(target=self.deliver, args=(h, event))
+        first.start()
+        self.assertTrue(started.wait(5))
+        second = threading.Thread(target=self.deliver, args=(h, event))
+        second.start()
+        second.join(0.2)
+        self.assertTrue(second.is_alive())  # waits for the first delivery's lock
+        release.set()
+        first.join(5)
+        second.join(5)
+        self.assertEqual(len(h.shorts), 1)
 
     def test_failed_dispatch_is_not_marked_seen(self) -> None:
         h = Harness()

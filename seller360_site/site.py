@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
 
 from .client import Client, chunked, new_idempotency_key
 from .errors import ApiError, Refusal
@@ -18,6 +18,7 @@ from .signature import DEFAULT_TOLERANCE, verify_signature
 from .store import Store
 
 JSON = Dict[str, Any]
+T = TypeVar("T")
 Line = Mapping[str, Any]
 
 StockCallback = Callable[[str, int, int], None]
@@ -207,6 +208,11 @@ class Site:
         this returns; any exception means the event was not handled (answer
         5xx so it is delivered again; 400 for
         :class:`~seller360_site.errors.SignatureError`).
+
+        The duplicate check, the dispatch and marking the id seen run under
+        ``store.lock("event:<id>")``, so two deliveries of the same event at
+        once dispatch it only once. The id is marked seen only after the
+        dispatch succeeded, so a failed handler is retried on the next delivery.
         """
         verify_signature(raw_body, signature_header, secret, tolerance=tolerance, now=self._clock())
         text = raw_body.decode("utf-8") if isinstance(raw_body, (bytes, bytearray)) else raw_body
@@ -214,8 +220,21 @@ class Site:
         if not isinstance(event, dict):
             raise ValueError("webhook body is not a JSON object")
         event_id = str(event.get("id") or "")
-        if event_id and self.store.seen(event_id):
+        if not event_id:
+            self._dispatch(event)
             return event
+
+        def handle() -> None:
+            if self.store.seen(event_id):
+                return
+            self._dispatch(event)
+            self.store.mark_seen(event_id)
+
+        self._locked("event:" + event_id, handle)
+        return event
+
+    def _dispatch(self, event: Mapping[str, Any]) -> None:
+        """Call the handler for the event's type."""
         raw_data = event.get("data")
         data: JSON = raw_data if isinstance(raw_data, dict) else {}
         kind = event.get("type")
@@ -229,17 +248,42 @@ class Site:
             if self.on_order_short is not None:
                 self.on_order_short(data)
         # site.ping and unknown types: nothing to do (forward compatible).
-        if event_id:
-            self.store.mark_seen(event_id)
-        return event
+
+    def _locked(self, key: str, fn: Callable[[], T]) -> T:
+        """Run ``fn`` under ``store.lock(key)``, raising its error only after the lock is released.
+
+        A transactional store (:class:`~seller360_site.store.SQLiteStore`, a
+        database store of your own) rolls back what ``fn`` wrote when ``fn``
+        raises. The values written here record work already done on the shop
+        (an applied version, a command whose callback ran), so they must stay:
+        the error is carried out of the lock, which then commits, and raised
+        afterwards.
+        """
+        failure: List[BaseException] = []
+
+        def guarded() -> Optional[T]:
+            try:
+                return fn()
+            except Exception as exc:  # noqa: BLE001 - raised again below
+                failure.append(exc)
+                return None
+
+        result = self.store.lock(key, guarded)
+        if failure:
+            raise failure[0]
+        return result  # type: ignore[return-value]
 
     def apply_stock(self, notice: Mapping[str, Any]) -> bool:
         """Apply one stock notice ``{row, version, quantity, notice_id}`` and acknowledge it.
 
         Under ``store.lock("stock:<row>")`` it calls ``on_stock`` only for a
         version newer than the stored one, then acknowledges (also a stale one,
-        which is harmless) and advances ``last_notice``. Returns whether
-        ``on_stock`` was called.
+        which is harmless). Returns whether ``on_stock`` was called.
+
+        It does not move ``last_notice``: only :meth:`recover` does, after it
+        applied a notice it read in order. A webhook may arrive while an
+        earlier notice was lost; moving the cursor past it would make
+        :meth:`recover` skip the lost one.
         """
         row = str(notice["row"])
         version = int(notice["version"])
@@ -256,9 +300,6 @@ class Site:
 
         applied = self.store.lock(key, apply)
         self.client.ack_stock(row, version)
-        notice_id = notice.get("notice_id")
-        if notice_id is not None:
-            self._advance_last_notice(int(notice_id))
         return applied
 
     def _advance_last_notice(self, notice_id: int) -> None:
@@ -311,6 +352,13 @@ class Site:
         line's remaining units when ``None``; ref ``cmd-<command>``) or cancels,
         then reports ``done``. A ``command_closed`` answer counts as success.
 
+        The whole command runs under ``store.lock("command:<command>")``. Once
+        the callback returned, ``command_done:<command>`` is stored; a later
+        run (webhook retry or :meth:`recover`) after a failed report skips the
+        callback and only finishes the reports, with the same idempotency keys
+        (``cmd-ship-<command>``, ``cmd-cancel-<command>``,
+        ``cmd-result-<status>-<command>``).
+
         Returns ``"done"``, ``"refused"``, or ``None`` without ``on_order_command``.
         """
         if self.on_order_command is None:
@@ -320,19 +368,27 @@ class Site:
         action = str(data.get("action") or "")
         raw_lines = data.get("lines")
         lines = [dict(line) for line in raw_lines] if raw_lines else None
-        try:
-            self.on_order_command({"command": command, "order": order, "action": action, "lines": lines})
-        except Refusal as refusal:
-            self._post_result(command, "refused", refusal.reason)
-            return "refused"
-        if action == "ship":
-            to_ship = lines if lines is not None else self._remaining(order)
-            if to_ship:
-                self.client.ship_raw(order, f"cmd-{command}", to_ship, key=f"cmd-ship-{command}")
-        elif action == "cancel":
-            self.client.cancel_raw(order, lines, key=f"cmd-cancel-{command}")
-        self._post_result(command, "done")
-        return "done"
+        on_order_command = self.on_order_command
+        done_key = "command_done:" + command
+
+        def run() -> str:
+            if self.store.get(done_key) is None:
+                try:
+                    on_order_command({"command": command, "order": order, "action": action, "lines": lines})
+                except Refusal as refusal:
+                    self._post_result(command, "refused", refusal.reason)
+                    return "refused"
+                self.store.set(done_key, 1)
+            if action == "ship":
+                to_ship = lines if lines is not None else self._remaining(order)
+                if to_ship:
+                    self.client.ship_raw(order, f"cmd-{command}", to_ship, key=f"cmd-ship-{command}")
+            elif action == "cancel":
+                self.client.cancel_raw(order, lines, key=f"cmd-cancel-{command}")
+            self._post_result(command, "done")
+            return "done"
+
+        return self._locked("command:" + command, run)
 
     def _remaining(self, order: str) -> List[JSON]:
         """Each order line's units not yet shipped or cancelled (> 0)."""
@@ -349,9 +405,9 @@ class Site:
         return out
 
     def _post_result(self, command: str, status: str, reason: Optional[str] = None) -> None:
-        """Post a command result, treating ``command_closed`` as success."""
+        """Post a command result (key ``cmd-result-<status>-<command>``); ``command_closed`` is success."""
         try:
-            self.client.post_command_result(command, status, reason)
+            self.client.post_command_result(command, status, reason, key=f"cmd-result-{status}-{command}")
         except ApiError as exc:
             if exc.code != "command_closed":
                 raise
@@ -362,7 +418,9 @@ class Site:
         """Catch up on everything a missed webhook would have delivered (run from cron).
 
         * stock: pages ``list_stock_notices`` after ``last_notice`` until
-          ``has_more`` is false, applying each notice;
+          ``has_more`` is false, applying each notice; ``last_notice`` moves
+          to each notice's id once it is applied (only here, never from a
+          webhook), so a failure resumes at the first notice not applied;
         * prices (with ``on_price``): reads **all** pages of pending prices first,
           then applies each (acknowledging shrinks the list, so paging while
           acknowledging would skip rows);
@@ -379,7 +437,10 @@ class Site:
             for notice in notices:
                 self.apply_stock(notice)
                 counts["stock"] += 1
-                after = max(after, int(notice.get("notice_id") or 0))
+                notice_id = int(notice.get("notice_id") or 0)
+                if notice_id > after:
+                    after = notice_id
+                    self._advance_last_notice(notice_id)
             if not page.get("has_more") or not notices:
                 break
 

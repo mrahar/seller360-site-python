@@ -4,6 +4,29 @@ All notable changes to this library are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Recovery no longer skips a lost stock notice: only `recover()` moves
+  `last_notice` (to each notice it read and applied in order); a notice
+  applied from a webhook leaves it alone.
+- An order command whose callback succeeded but whose report failed no longer
+  calls `on_order_command` again: the command runs under
+  `store.lock("command:<id>")`, `command_done:<id>` is stored after the
+  callback, and a retry only finishes the reports with the same keys. The
+  result is posted with the key `cmd-result-<status>-<command>`.
+- Site locks commit what they recorded even when a later step fails, so a
+  transactional store (`SQLiteStore`) no longer rolls back an applied version
+  or a finished command callback.
+- `SQLiteStore.lock` rolls the transaction back when `COMMIT` fails, so the
+  next lock does not fail inside a transaction left open.
+- `FileStore` syncs its temporary state file before renaming it over
+  `state.json`.
+- `handle_webhook` checks for a duplicate, dispatches and marks the event seen
+  under `store.lock("event:<id>")`, so two deliveries of the same event at
+  once dispatch it only once.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

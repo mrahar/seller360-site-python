@@ -342,12 +342,16 @@ class Client:
         """List order commands; the API lists ``pending`` ones (``GET /v1/site/order-commands``)."""
         return self._list("GET", "/v1/site/order-commands", query={"state": state})
 
-    def post_command_result(self, command: str, status: str, reason: Optional[str] = None) -> JSON:
+    def post_command_result(
+        self, command: str, status: str, reason: Optional[str] = None, key: Optional[str] = None
+    ) -> JSON:
         """Report a command's result, ``"done"`` or ``"refused"`` with a Persian reason (``POST .../result``)."""
         body: JSON = {"status": status}
         if reason is not None:
             body["reason"] = reason
-        return self._obj("POST", f"/v1/site/order-commands/{_segment(command)}/result", body=body)
+        return self._obj(
+            "POST", f"/v1/site/order-commands/{_segment(command)}/result", body=body, idempotency_key=key
+        )
 
 
 # --- Answer helpers ---

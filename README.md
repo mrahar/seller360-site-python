@@ -114,9 +114,9 @@ What it does for you:
 | `confirm(cart, order, lines, amounts)` | Key `confirm-<order>`: a doubled payment callback never confirms twice. Short lines come back with `short: True`. |
 | `ship(order, ref, lines)` / `return_units(order, ref, lines)` | Keys `ship-<order>-<ref>` / `return-<order>-<ref>`; `ref` is your shipment/return id. |
 | `cancel(order, lines=None, key=None)` | Pass a stable `key` (your own cancellation id). Without one a random key is used, so if *your* code retries the call after a lost answer the cancellation could be sent twice. |
-| `handle_webhook(raw_body, signature_header, secret)` | Verifies the signature (`SignatureError`), skips event ids already seen, dispatches `site.stock`, `site.price`, `site.order_command`, `site.order_short`; ignores `site.ping` and unknown types. Returns the event. |
-| `apply_stock(notice)` / `apply_price(data)` | Under a store lock, calls your callback only for a version newer than the one stored, then acknowledges (also stale versions, which is harmless). |
-| `run_command(data)` | Calls `on_order_command`; on `Refusal` reports `refused`; otherwise ships (`lines`, or all remaining units with ref `cmd-<command>`) or cancels, then reports `done`. |
+| `handle_webhook(raw_body, signature_header, secret)` | Verifies the signature (`SignatureError`); under `store.lock("event:<id>")` skips an event id already seen (so two deliveries at once dispatch once), dispatches `site.stock`, `site.price`, `site.order_command`, `site.order_short`; ignores `site.ping` and unknown types; marks the id seen only after the dispatch succeeded. Returns the event. |
+| `apply_stock(notice)` / `apply_price(data)` | Under a store lock, calls your callback only for a version newer than the one stored, then acknowledges (also stale versions, which is harmless). It does not move `last_notice`; only `recover()` does. |
+| `run_command(data)` | Calls `on_order_command`; on `Refusal` reports `refused`; otherwise ships (`lines`, or all remaining units with ref `cmd-<command>`) or cancels, then reports `done`. Runs under `store.lock("command:<id>")` and stores `command_done:<id>` once your callback returned, so a retry after a failed report finishes the reports without calling your callback again. |
 | `recover()` | For cron: missed stock notices, all pending prices (read every page first, then apply), pending order commands. Returns `{stock, prices, commands}`. |
 | `push_order_history(orders)` | Past orders in requests of ≤ 50 orders and ≤ 500 lines; merged results. |
 
@@ -188,8 +188,11 @@ counts = site.recover()
 print(counts)   # {"stock": 3, "prices": 0, "commands": 1}
 ```
 
-It continues from the largest stock notice id it has seen (`last_notice` in
-the store), so it is cheap when there is nothing to do.
+It continues after `last_notice` in the store, so it is cheap when there is
+nothing to do. Only `recover()` moves `last_notice`, to each notice it read
+and applied in order; a notice applied from a webhook does not move it, so a
+lost earlier notice is still fetched (re-reading one already applied is
+harmless: its version is stale, so it is only acknowledged again).
 
 ## Checkout: hold and confirm
 
@@ -223,11 +226,20 @@ lock so two processes never apply the same row at once.
 
 * `MemoryStore()` – one process only (tests, scripts).
 * `FileStore(directory)` – a JSON file plus `fcntl.flock` lock files (Linux/macOS).
-* `SQLiteStore(path)` – an SQLite file; `BEGIN IMMEDIATE` is the lock.
+* `SQLiteStore(path)` – an SQLite file; `BEGIN IMMEDIATE` is the lock. If the
+  `COMMIT` fails (for example `database is locked`), the transaction is rolled
+  back before the error is raised.
+
+`FileStore` writes its state to a temporary file in the same directory, syncs
+it and renames it over `state.json`, so a crash never leaves a half-written
+state. Its `flock` locks are released by the operating system when a process
+dies, so a lock is never stale.
 
 ### Writing your own store
 
-Subclass `Store` and implement three methods on your shop's database; `seen`
+Subclass `Store` and implement three methods on your shop's database. `lock`
+must allow a different key to be locked inside it (the webhook lock
+`event:<id>` holds `stock:<row>`, `price:<row>` or `command:<id>` inside it); `seen`
 and `mark_seen` have defaults built on `get`/`set` (keys `event:<id>`, value =
 unix time; delete such keys older than 7 days now and then, or override them).
 
@@ -261,8 +273,11 @@ class MySQLStore(Store):
                 cur.execute("SELECT RELEASE_LOCK(%s)", ("s360:" + key,))
 ```
 
-The helper never nests locks: inside `fn` it only calls `get`, `set` and your
-callback.
+The helper nests locks only on different keys: `event:<id>` (a webhook) may
+hold `stock:<row>`, `price:<row>` or `command:<id>` inside it, and the stores
+lock their own state file separately. MySQL 5.7+ allows several `GET_LOCK`
+names at once in one session. Inside `fn` it calls `get`, `set`, your callback
+and the API.
 
 ## The full API
 

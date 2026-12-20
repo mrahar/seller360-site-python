@@ -585,7 +585,8 @@ def _is_send_content(command: Mapping[str, Any]) -> bool:
 
 def _check_content_limits(products: Sequence[Mapping[str, Any]]) -> None:
     """Raise :class:`ContentLimitError` when products are over 100 or variants over 500."""
-    variants = sum(len(p.get("variants") or []) for p in products)
+    # A product without variants is one variant (its own row), as the server counts it.
+    variants = sum(len(p.get("variants") or []) or 1 for p in products)
     count = len(products)
     advice = "The API does not allow splitting it: refuse the request or send fewer products."
     if count > CONTENT_PRODUCTS_PER_ANSWER:

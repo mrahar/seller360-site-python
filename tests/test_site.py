@@ -294,7 +294,7 @@ class RecoverTests(unittest.TestCase):
 
         h.transport.responder = responder
         counts = h.site.recover()
-        self.assertEqual(counts, {"stock": 3, "prices": 2, "commands": 1})
+        self.assertEqual(counts, {"stock": 3, "prices": 2, "commands": 1, "product_commands": 0})
         self.assertEqual(h.stock, [("a", 5, 1), ("b", 6, 1), ("a", 4, 2)])
         self.assertEqual(h.store.get("last_notice"), 3)
         calls = h.calls()
@@ -365,7 +365,7 @@ class RecoverTests(unittest.TestCase):
         h = Harness(with_price=False, with_commands=False)
         h.store.set("last_notice", 41)
         h.transport.queue_ok([], has_more=False)
-        self.assertEqual(h.site.recover(), {"stock": 0, "prices": 0, "commands": 0})
+        self.assertEqual(h.site.recover(), {"stock": 0, "prices": 0, "commands": 0, "product_commands": 0})
         self.assertEqual(h.calls(), ["GET /v1/site/stock-notices"])
         self.assertIn("after=41", h.transport.requests[0].query)
 

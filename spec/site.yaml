@@ -40,6 +40,9 @@ tags:
   description: Versioned prices from Seller 360, and their acknowledgements.
 - name: Order commands
   description: Shipped and Cancel commands from the panel, and their results.
+- name: Product commands
+  description: Requests from the panel about the site's products (today, sending their full content),
+    and their results.
 - name: Order history
   description: Past orders imported for display in sales and reports.
 paths:
@@ -144,9 +147,10 @@ paths:
       tags:
       - Site
       summary: Declare site capabilities
-      description: 'The site declares what it applies from Seller 360: `price` (price and discount) and
-        `order_command` (the Shipped («ارسال شد») and Cancel («لغو») commands). The panel sends the site
-        only what it has accepted. With an unknown currency (`currency` other than IRR, IRT, IRHR and
+      description: 'The site declares what it applies from Seller 360: `price` (price and discount),
+        `order_command` (the Shipped («ارسال شد») and Cancel («لغو») commands) and `content` (it answers
+        product content requests, `GET /v1/site/product-commands`). The panel sends the site only what
+        it has accepted. With an unknown currency (`currency` other than IRR, IRT, IRHR and
         IRHT), `price` is not accepted; the request does not fail: the response is 200, `accepts` comes
         back without `price`, and the reason is given in `not_accepted.price` (code `unknown_currency`
         with a Persian message). Omitting `currency` keeps the previous currency; an empty value clears
@@ -171,6 +175,7 @@ paths:
                     enum:
                     - price
                     - order_command
+                    - content
                 currency:
                   type: string
                   description: The shop's currency (IRR, IRT, IRHR or IRHT). Omitting it keeps the
@@ -2198,6 +2203,246 @@ paths:
           $ref: '#/components/responses/gate_403'
         '429':
           $ref: '#/components/responses/gate_429'
+  /v1/site/product-commands:
+    get:
+      operationId: listSiteProductCommands
+      tags:
+      - Product commands
+      summary: List pending product commands
+      description: Requests the seller made in the panel about the site's products that the site has
+        not answered yet. Today only `send_content`, the full content of the products of the rows in
+        `rows` («درخواست دریافت اطلاعات»). Only a site that declared `content` in `PUT /v1/site/me`
+        receives requests. At most one request is pending at a time, and a request left unanswered for 7
+        days expires. Reading product content changes nothing on the site, so observe mode («حالت
+        مشاهده») does not stop it.
+      x-scope: site
+      parameters:
+      - name: state
+        in: query
+        schema:
+          type: string
+          enum:
+          - pending
+          default: pending
+      x-errors:
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SiteProductCommandRow'
+              example:
+                status: ok
+                data:
+                - command: pcmd_8a1c2d3e4f5a6b7c
+                  action: send_content
+                  rows:
+                  - '1201'
+                  - '1202'
+                  state: pending
+                  reason: null
+                  outcome: null
+                  created_at: '2026-12-20T10:02:11+03:30'
+        '400':
+          description: An error with one of the codes `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_parameter
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: An error with one of the codes `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: site_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
+  /v1/site/product-commands/{command}/result:
+    post:
+      operationId: postSiteProductCommandResult
+      tags:
+      - Product commands
+      summary: Report a product command result
+      description: The site's answer to a product command. For `send_content`, `done` with `products`,
+        the full content of the products whose rows are in the request's `rows` (at most 100 products and
+        500 variants). A product that names a row outside the request, or the same row twice, is left out
+        whole. An unusable value drops only that field, which is named in `outcome.dropped`; rows whose
+        content did not arrive are listed in `outcome.missing`. If the site cannot answer, it reports
+        `refused` with a formal Persian reason, which is shown in the panel. Sending the same answer again
+        returns the same result.
+      x-scope: site
+      parameters:
+      - name: command
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 40
+        description: The command ID (`command`).
+      - *id008
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - status
+              properties:
+                status:
+                  type: string
+                  enum:
+                  - done
+                  - refused
+                reason:
+                  type: string
+                  maxLength: 300
+                products:
+                  type: array
+                  maxItems: 100
+                  items:
+                    $ref: '#/components/schemas/SiteProductContent'
+            example:
+              status: done
+              products:
+              - group: '120'
+                title: کلید کولر نمونه
+                description: کلید کولر با بدنه‌ی پلی‌کربنات و قاب فلزی.
+                brand: برند نمونه
+                categories:
+                - - لوازم برقی
+                  - کلید و پریز
+                images:
+                - https://shop.example.ir/wp-content/uploads/1.jpg
+                attributes:
+                  جنس: پلی‌کربنات
+                weight: 120
+                dimensions:
+                  length: 12
+                  width: 8
+                  height: 4
+                url: https://shop.example.ir/product/120
+                variants:
+                - id: '1201'
+                  title: کلید کولر نمونه سفید
+                  sku: PE1
+                  barcode: '6260000000011'
+                  attributes:
+                    رنگ: سفید
+      x-errors:
+      - invalid_result
+      - command_not_found
+      - command_closed
+      - key_reused
+      - site_not_found
+      responses:
+        '200':
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                - data
+                properties:
+                  status:
+                    const: ok
+                  data:
+                    $ref: '#/components/schemas/SiteProductCommandRow'
+              example:
+                status: ok
+                data:
+                  command: pcmd_8a1c2d3e4f5a6b7c
+                  action: send_content
+                  rows:
+                  - '1201'
+                  - '1202'
+                  state: done
+                  reason: null
+                  outcome:
+                    collected:
+                    - '1201'
+                    missing:
+                    - '1202'
+                    dropped: {}
+                  created_at: '2026-12-20T10:02:11+03:30'
+        '400':
+          description: An error with one of the codes `invalid_result`, `idempotency_key_required`,
+            `invalid_parameter`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: invalid_result
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '404':
+          description: An error with one of the codes `command_not_found`, `site_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: command_not_found
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '409':
+          description: An error with one of the codes `command_closed`, `key_reused`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                status: error
+                error:
+                  code: command_closed
+                  message: …
+                  doc_url: https://docs.seller360.ir/errors
+                  request_id: req_123
+        '401':
+          $ref: '#/components/responses/gate_401'
+        '403':
+          $ref: '#/components/responses/gate_403'
+        '429':
+          $ref: '#/components/responses/gate_429'
 webhooks:
   site.stock:
     post:
@@ -2636,7 +2881,9 @@ components:
             enum:
             - price
             - order_command
-          description: What the site has declared it applies (`PUT /v1/site/me`).
+            - content
+          description: What the site has declared it applies (`PUT /v1/site/me`). `content` means the
+            site answers product content requests (`GET /v1/site/product-commands`).
         currency:
           type:
           - string
@@ -3348,6 +3595,152 @@ components:
                 type: string
               quantity:
                 type: integer
+    SiteProductCommandRow:
+      type: object
+      required:
+      - command
+      - action
+      - rows
+      - state
+      - reason
+      - outcome
+      - created_at
+      properties:
+        command:
+          type: string
+          description: The command ID, prefixed `pcmd_`.
+        action:
+          type: string
+          enum:
+          - send_content
+        rows:
+          type: array
+          items:
+            type: string
+          description: The IDs of the rows whose content is requested.
+        state:
+          type: string
+          enum:
+          - pending
+          - done
+          - refused
+          - expired
+        reason:
+          type:
+          - string
+          - 'null'
+        outcome:
+          type:
+          - object
+          - 'null'
+          description: The result of a `done` answer.
+          properties:
+            collected:
+              type: array
+              items:
+                type: string
+            missing:
+              type: array
+              items:
+                type: string
+            dropped:
+              type: object
+              additionalProperties:
+                type: array
+                items:
+                  type: string
+              description: Row ID to the names of the fields whose values were dropped.
+        created_at:
+          type: string
+          format: date-time
+    SiteDimensions:
+      type: object
+      description: The package size in centimetres; all three are required.
+      properties:
+        length:
+          type: number
+        width:
+          type: number
+        height:
+          type: number
+    SiteVariantContent:
+      type: object
+      required:
+      - id
+      properties:
+        id:
+          type: string
+          maxLength: 64
+          description: The row ID (the same `id` as in `PUT /v1/site/rows`).
+        title:
+          type: string
+        sku:
+          type: string
+        barcode:
+          type: string
+        image:
+          type: string
+          description: The full URL of this variant's picture.
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+          description: This variant's own attributes, name to value (for example colour or size).
+        weight:
+          type: number
+          description: Grams.
+        dimensions:
+          $ref: '#/components/schemas/SiteDimensions'
+    SiteProductContent:
+      type: object
+      required:
+      - group
+      description: The full content of one product of the site. Every field except `group` is optional,
+        and unknown fields are ignored. For a simple product, leave out `variants` or send one variant whose
+        `id` is the row's own ID.
+      properties:
+        group:
+          type: string
+          maxLength: 64
+          description: The product's ID on the site (the rows' `group`; for a simple product, the row's
+            own ID).
+        title:
+          type: string
+        description:
+          type: string
+          description: The product's full description.
+        brand:
+          type: string
+        categories:
+          type: array
+          items:
+            type: array
+            items:
+              type: string
+          description: Category paths, each from the top category down; the first path is used.
+        images:
+          type: array
+          maxItems: 30
+          items:
+            type: string
+          description: Full URLs of the product's pictures; the first is the main picture.
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+          description: The product's shared attributes, name to value.
+        weight:
+          type: number
+          description: Grams.
+        dimensions:
+          $ref: '#/components/schemas/SiteDimensions'
+        url:
+          type: string
+          description: The product's page on the site.
+        variants:
+          type: array
+          items:
+            $ref: '#/components/schemas/SiteVariantContent'
     SiteOrderCommandRow:
       allOf:
       - $ref: '#/components/schemas/SiteOrderCommand'

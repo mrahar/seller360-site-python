@@ -43,7 +43,7 @@ me = client.me()
 print(me["name"], "observe mode:", me["observe"])
 
 # Tell Seller 360 what your site applies (and your shop's currency).
-client.declare(["price", "order_command"], currency="IRT")
+client.declare(["price", "order_command", "content"], currency="IRT")
 
 # Sellable units of some rows (the site's allocation, not total stock).
 print(client.availability_raw(["1201", "1202"]))
@@ -54,6 +54,8 @@ formal Persian `message`, `code`, `status`, `request_id`, `context` and
 `detail`; subclasses are `AuthenticationError` (401/403), `RateLimitError`
 (429 after retries, `.retry_after`) and `ShortError` (`code == "short"`,
 `.lines`). Network failures and non-JSON answers raise `TransportError`.
+A product content answer over the API's limits raises `ContentLimitError`
+before anything is sent.
 
 Every `POST`/`PUT` (except availability) carries an `Idempotency-Key`; when
 you do not pass one, a random key is generated once and reused for every
@@ -94,6 +96,9 @@ def on_order_command(command):                 # optional
 def on_order_short(event):                     # optional; {"order", "lines"}
     shop.notify_short(event["order"], event["lines"])
 
+def on_product_content(rows):                  # optional; see "Product content requests"
+    return shop.product_content(rows)
+
 site = Site(
     Client(os.environ["S360_SITE_KEY"]),
     FileStore("/var/lib/myshop/seller360"),
@@ -101,6 +106,7 @@ site = Site(
     on_price=on_price,
     on_order_command=on_order_command,
     on_order_short=on_order_short,
+    on_product_content=on_product_content,
 )
 ```
 
@@ -117,7 +123,8 @@ What it does for you:
 | `handle_webhook(raw_body, signature_header, secret)` | Verifies the signature (`SignatureError`); under `store.lock("event:<id>")` skips an event id already seen (so two deliveries at once dispatch once), dispatches `site.stock`, `site.price`, `site.order_command`, `site.order_short`; ignores `site.ping` and unknown types; marks the id seen only after the dispatch succeeded. Returns the event. |
 | `apply_stock(notice)` / `apply_price(data)` | Under a store lock, calls your callback only for a version newer than the one stored, then acknowledges (also stale versions, which is harmless). It does not move `last_notice`; only `recover()` does. |
 | `run_command(data)` | Calls `on_order_command`; on `Refusal` reports `refused`; otherwise ships (`lines`, or all remaining units with ref `cmd-<command>`) or cancels, then reports `done`. Runs under `store.lock("command:<id>")` and stores `command_done:<id>` once your callback returned, so a retry after a failed report finishes the reports without calling your callback again. |
-| `recover()` | For cron: missed stock notices, all pending prices (read every page first, then apply), pending order commands. Returns `{stock, prices, commands}`. |
+| `run_product_command(data)` | Under `store.lock("product_command:<id>")`: calls `on_product_content` with the rows, checks the limits (100 products, 500 variants), posts `done` (key `pcmd-result-<id>`) or `refused` on `Refusal` (key `pcmd-refused-<id>`). Returns the server's answer with `outcome`. |
+| `recover()` | For cron: missed stock notices, all pending prices (read every page first, then apply), pending order commands, pending product commands. Returns `{stock, prices, commands, product_commands}`. |
 | `push_order_history(orders)` | Past orders in requests of ≤ 50 orders and ≤ 500 lines; merged results. |
 
 `to_site_currency(rials, currency)` converts rials to IRR (×1), IRT (÷10),
@@ -185,7 +192,7 @@ Webhooks can be missed (downtime, deploys). Run `recover()` every few minutes:
 ```python
 # recover.py — */5 * * * * python /srv/myshop/recover.py
 counts = site.recover()
-print(counts)   # {"stock": 3, "prices": 0, "commands": 1}
+print(counts)   # {"stock": 3, "prices": 0, "commands": 1, "product_commands": 0}
 ```
 
 It continues after `last_notice` in the store, so it is cheap when there is
@@ -193,6 +200,45 @@ nothing to do. Only `recover()` moves `last_notice`, to each notice it read
 and applied in order; a notice applied from a webhook does not move it, so a
 lost earlier notice is still fetched (re-reading one already applied is
 harmless: its version is stale, so it is only acknowledged again).
+
+## Product content requests
+
+In the panel the seller can ask for the full content of some of the site's
+products («درخواست دریافت اطلاعات»). Declare `content` to receive these
+requests. There is no webhook for them: `recover()` polls
+`GET /v1/site/product-commands` and answers each pending one, so the cron
+above is all you need.
+
+```python
+from seller360_site import Refusal
+
+def on_product_content(rows):
+    # rows: the requested row ids. Return one dict per product.
+    if not shop.catalogue_available():
+        raise Refusal("اطلاعات کالاها در حال حاضر در دسترس نیست.")
+    return [
+        # A simple product: "group" is the row's own id; no variants.
+        {"group": "77", "title": "چسب برق", "brand": "برند نمونه",
+         "images": ["https://shop.example.ir/77.jpg"], "weight": 40,
+         "url": "https://shop.example.ir/product/77"},
+        # A variable product: "group" is the product id, each variant a row.
+        {"group": "120", "title": "کلید کولر", "categories": [["لوازم برقی", "کلید و پریز"]],
+         "dimensions": {"length": 12, "width": 8, "height": 4},
+         "variants": [
+             {"id": "1201", "title": "کلید کولر سفید", "sku": "PE1", "attributes": {"رنگ": "سفید"}},
+             {"id": "1202", "title": "کلید کولر مشکی", "sku": "PE2", "attributes": {"رنگ": "مشکی"}},
+         ]},
+    ]
+
+site = Site(client, store, on_stock=on_stock, on_product_content=on_product_content)
+client.declare(["price", "order_command", "content"])
+```
+
+One answer holds at most 100 products and 500 variants (and 30 images per
+product), and the API does not allow splitting it: over the limits,
+`run_product_command()` raises `ContentLimitError` before sending anything;
+refuse such a request instead. The answer's `outcome` lists the rows
+`collected`, the rows `missing`, and the fields `dropped` per row.
 
 ## Checkout: hold and confirm
 
@@ -293,7 +339,8 @@ operationId to method name):
 `{"data", "has_more"}`, `ack_stock(row, version)`, `disconnect()`,
 `list_prices(pending=None, page=None)` → `{"data", "pager"}`, `ack_price(row, version)`,
 `put_order_history(orders)`, `list_order_commands(state=None)`,
-`post_command_result(command, status, reason=None)`.
+`post_command_result(command, status, reason=None)`, `list_product_commands(state=None)`,
+`post_product_command_result(command, status, products=None, reason=None, key=None)`.
 
 `client.request(method, path, query=None, body=None, idempotency_key=None)` is
 available for anything else.

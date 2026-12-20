@@ -36,6 +36,8 @@ ARGS: Dict[str, Tuple[Any, ...]] = {
     "put_order_history": ([{"ref": "1"}],),
     "list_order_commands": (),
     "post_command_result": ("cmd_1", "done"),
+    "list_product_commands": (),
+    "post_product_command_result": ("cmd_1", "done", []),
 }
 PATH_VALUES = {"cart": "c1", "ref": "1001", "command": "cmd_1"}
 
@@ -67,7 +69,7 @@ class ContractTests(unittest.TestCase):
 
     def test_every_operation_is_mapped(self) -> None:
         ops = operations_from_spec()
-        self.assertEqual(len(ops), 21)
+        self.assertEqual(len(ops), 23)
         ids = {op for op, _, _ in ops}
         self.assertEqual(ids, set(OPERATIONS))
         for op, name in OPERATIONS.items():

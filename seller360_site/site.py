@@ -1,9 +1,10 @@
 """The integration helper (layer 3): :class:`Site`.
 
 A shop wires a few callbacks (write stock, write a price, change an order's
-status, tell about a short order); :class:`Site` does the rest: chunking,
-availability, holds, confirmation keys, webhooks (signature, duplicates,
-dispatch), versioned apply-then-ack, order commands and recovery.
+status, tell about a short order, give a product's content); :class:`Site`
+does the rest: chunking, availability, holds, confirmation keys, webhooks
+(signature, duplicates, dispatch), versioned apply-then-ack, order commands,
+product content requests and recovery.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import time
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
 
 from .client import Client, chunked, new_idempotency_key
-from .errors import ApiError, Refusal
+from .errors import ApiError, ContentLimitError, Refusal
 from .signature import DEFAULT_TOLERANCE, verify_signature
 from .store import Store
 
@@ -25,11 +26,15 @@ StockCallback = Callable[[str, int, int], None]
 PriceCallback = Callable[[str, Dict[str, Any], int], None]
 CommandCallback = Callable[[Dict[str, Any]], None]
 ShortCallback = Callable[[Dict[str, Any]], None]
+ContentCallback = Callable[[List[str]], Sequence[Mapping[str, Any]]]
 
 ROWS_PER_REQUEST = 500
 HISTORY_ORDERS_PER_REQUEST = 50
 HISTORY_LINES_PER_REQUEST = 500
 NOTICES_PER_PAGE = 200
+CONTENT_PRODUCTS_PER_ANSWER = 100
+CONTENT_VARIANTS_PER_ANSWER = 500
+SEND_CONTENT = "send_content"
 ROW_COUNTS = ("written", "paired", "conflict", "unpaired", "suggested")
 
 # Rials per one unit of each shop currency.
@@ -70,6 +75,13 @@ class Site:
             order's status and return, or raise :class:`~seller360_site.errors.Refusal`.
         on_order_short: ``(event)``: the ``site.order_short`` data
             ``{order, lines}``; notify the seller/buyer.
+        on_product_content: ``(rows)``: the row ids of a product content
+            request; return the products' content (``SiteProductContent``
+            dicts: ``group``, ``title``, ``description``, ``brand``,
+            ``categories``, ``images``, ``attributes``, ``weight``,
+            ``dimensions``, ``url``, ``variants``), or raise
+            :class:`~seller360_site.errors.Refusal`. Declare ``content``
+            (:meth:`Client.declare`) to receive them.
         availability_ttl: Seconds to cache :meth:`available` answers (0 = off).
         clock: Function returning the unix time (for tests).
     """
@@ -82,6 +94,7 @@ class Site:
         on_price: Optional[PriceCallback] = None,
         on_order_command: Optional[CommandCallback] = None,
         on_order_short: Optional[ShortCallback] = None,
+        on_product_content: Optional[ContentCallback] = None,
         availability_ttl: float = 0,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -93,6 +106,7 @@ class Site:
         self.on_price = on_price
         self.on_order_command = on_order_command
         self.on_order_short = on_order_short
+        self.on_product_content = on_product_content
         self.availability_ttl = availability_ttl
         self._clock = clock
         self._cache: Dict[str, Tuple[float, Optional[int]]] = {}
@@ -412,6 +426,61 @@ class Site:
             if exc.code != "command_closed":
                 raise
 
+    # --- Product commands ---
+
+    def run_product_command(self, data: Mapping[str, Any]) -> Optional[JSON]:
+        """Answer one product command (an item of :meth:`Client.list_product_commands`).
+
+        Under ``store.lock("product_command:<command>")``, calls
+        ``on_product_content`` with the command's ``rows`` and posts ``done``
+        with the returned products (key ``pcmd-result-<command>``); a
+        :class:`~seller360_site.errors.Refusal` posts ``refused`` with its
+        reason (key ``pcmd-refused-<command>``). Before sending, only the hard
+        limits are checked: more than 100 products or 500 variants raises
+        :class:`~seller360_site.errors.ContentLimitError` and nothing is sent
+        (the API does not allow splitting an answer). A ``command_closed``
+        answer counts as success.
+
+        There are no product command webhooks: :meth:`recover` polls for them.
+
+        Returns the server's command row (with ``outcome`` after ``done``), or
+        ``None`` when the command was already closed, without
+        ``on_product_content``, or for an action other than ``send_content``.
+        """
+        if self.on_product_content is None or not _is_send_content(data):
+            return None
+        on_product_content = self.on_product_content
+        command = str(data["command"])
+        rows = [str(row) for row in data.get("rows") or []]
+
+        def run() -> Optional[JSON]:
+            try:
+                products = [dict(p) for p in on_product_content(list(rows)) or []]
+            except Refusal as refusal:
+                return self._post_product_result(
+                    command, "refused", reason=refusal.reason, key=f"pcmd-refused-{command}"
+                )
+            _check_content_limits(products)
+            return self._post_product_result(command, "done", products=products, key=f"pcmd-result-{command}")
+
+        return self._locked("product_command:" + command, run)
+
+    def _post_product_result(
+        self,
+        command: str,
+        status: str,
+        products: Optional[List[JSON]] = None,
+        reason: Optional[str] = None,
+        key: Optional[str] = None,
+    ) -> Optional[JSON]:
+        """Post a product command answer; ``command_closed`` is success (``None``)."""
+        try:
+            return self.client.post_product_command_result(command, status, products, reason, key=key)
+        except ApiError as exc:
+            if exc.code != "command_closed":
+                raise
+            return None
+
     # --- Recovery ---
 
     def recover(self) -> Dict[str, int]:
@@ -424,11 +493,13 @@ class Site:
         * prices (with ``on_price``): reads **all** pages of pending prices first,
           then applies each (acknowledging shrinks the list, so paging while
           acknowledging would skip rows);
-        * commands (with ``on_order_command``): runs each pending command.
+        * commands (with ``on_order_command``): runs each pending command;
+        * product commands (with ``on_product_content``): answers each pending
+          product command (they have no webhook; this is how they arrive).
 
-        Returns the counts ``{stock, prices, commands}``.
+        Returns the counts ``{stock, prices, commands, product_commands}``.
         """
-        counts = {"stock": 0, "prices": 0, "commands": 0}
+        counts = {"stock": 0, "prices": 0, "commands": 0, "product_commands": 0}
 
         after = int(self.store.get("last_notice") or 0)
         while True:
@@ -466,6 +537,13 @@ class Site:
                 self.run_command(command)
                 counts["commands"] += 1
 
+        if self.on_product_content is not None:
+            for command in self.client.list_product_commands("pending") or []:
+                if command.get("state", "pending") != "pending" or not _is_send_content(command):
+                    continue
+                self.run_product_command(command)
+                counts["product_commands"] += 1
+
         return counts
 
     # --- Order history ---
@@ -498,6 +576,32 @@ class Site:
         if batch:
             flush()
         return merged
+
+
+def _is_send_content(command: Mapping[str, Any]) -> bool:
+    """Whether a product command asks for content (``send_content``, also when ``action`` is absent)."""
+    return command.get("action", SEND_CONTENT) == SEND_CONTENT
+
+
+def _check_content_limits(products: Sequence[Mapping[str, Any]]) -> None:
+    """Raise :class:`ContentLimitError` when products are over 100 or variants over 500."""
+    variants = sum(len(p.get("variants") or []) for p in products)
+    count = len(products)
+    advice = "The API does not allow splitting it: refuse the request or send fewer products."
+    if count > CONTENT_PRODUCTS_PER_ANSWER:
+        raise ContentLimitError(
+            f"A product content answer holds at most {CONTENT_PRODUCTS_PER_ANSWER} products; "
+            f"this one has {count}. {advice}",
+            count,
+            variants,
+        )
+    if variants > CONTENT_VARIANTS_PER_ANSWER:
+        raise ContentLimitError(
+            f"A product content answer holds at most {CONTENT_VARIANTS_PER_ANSWER} variants; "
+            f"this one has {variants}. {advice}",
+            count,
+            variants,
+        )
 
 
 def _lines(lines: Sequence[Line]) -> List[JSON]:

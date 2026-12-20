@@ -56,6 +56,8 @@ OPERATIONS: Dict[str, str] = {
     "putSiteOrderHistory": "put_order_history",
     "listSiteOrderCommands": "list_order_commands",
     "postSiteOrderCommandResult": "post_command_result",
+    "listSiteProductCommands": "list_product_commands",
+    "postSiteProductCommandResult": "post_product_command_result",
 }
 
 
@@ -190,7 +192,10 @@ class Client:
         return self._obj("GET", "/v1/site/me")
 
     def declare(self, accepts: Sequence[str], currency: Optional[str] = None) -> JSON:
-        """Declare what the site applies: ``price`` and/or ``order_command`` (``PUT /v1/site/me``).
+        """Declare what the site applies (``PUT /v1/site/me``).
+
+        ``accepts`` holds ``price``, ``order_command`` and/or ``content`` (the
+        site answers product content requests, :meth:`list_product_commands`).
 
         ``currency`` is IRR, IRT, IRHR or IRHT; omit it to keep the previous one,
         pass ``""`` to clear it.
@@ -351,6 +356,46 @@ class Client:
             body["reason"] = reason
         return self._obj(
             "POST", f"/v1/site/order-commands/{_segment(command)}/result", body=body, idempotency_key=key
+        )
+
+    # --- Product commands ---
+
+    def list_product_commands(self, state: Optional[str] = None) -> List[JSON]:
+        """List product commands not answered yet (``GET /v1/site/product-commands``).
+
+        Today the only action is ``send_content``: the full content of the
+        products of the command's ``rows``. Only a site that declared
+        ``content`` receives them; there is no webhook, so poll (see
+        :meth:`seller360_site.Site.recover`). ``state`` is ``pending`` (the
+        only value; the server's default).
+        """
+        return self._list("GET", "/v1/site/product-commands", query={"state": state})
+
+    def post_product_command_result(
+        self,
+        command: str,
+        status: str,
+        products: Optional[Sequence[Mapping[str, Any]]] = None,
+        reason: Optional[str] = None,
+        key: Optional[str] = None,
+    ) -> JSON:
+        """Answer a product command (``POST /v1/site/product-commands/{command}/result``).
+
+        With ``"done"``, pass ``products`` (``SiteProductContent``: ``group``,
+        ``title``, ``description``, ``brand``, ``categories``, ``images``,
+        ``attributes``, ``weight``, ``dimensions``, ``url``, ``variants``); at
+        most 100 products and 500 variants. With ``"refused"``, pass the formal
+        Persian ``reason``. Sending the same answer again with the same key
+        returns the same result. Returns the command row with ``outcome``
+        (``collected``, ``missing``, ``dropped``).
+        """
+        body: JSON = {"status": status}
+        if products is not None:
+            body["products"] = [dict(p) for p in products]
+        if reason is not None:
+            body["reason"] = reason
+        return self._obj(
+            "POST", f"/v1/site/product-commands/{_segment(command)}/result", body=body, idempotency_key=key
         )
 
 

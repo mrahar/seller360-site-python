@@ -91,8 +91,26 @@ class SignatureError(Seller360Error):
     """A webhook whose ``S360-Signature`` header does not verify."""
 
 
+class ContentLimitError(Seller360Error):
+    """A product content answer is over the API's limits; raised before anything is sent.
+
+    One answer holds at most 100 products and 500 variants, and the API does
+    not allow splitting it into several calls: refuse the request
+    (:class:`Refusal`) or answer with fewer products.
+
+    Attributes:
+        products: Products in the answer.
+        variants: Variants in the answer, summed over the products.
+    """
+
+    def __init__(self, message: str, products: int, variants: int) -> None:
+        super().__init__(message)
+        self.products = products
+        self.variants = variants
+
+
 class Refusal(Exception):
-    """Raised by an ``on_order_command`` callback to refuse a command.
+    """Raised by an ``on_order_command`` or ``on_product_content`` callback to refuse a request.
 
     The reason is a formal Persian sentence shown to the seller in the panel;
     it is cut to 300 characters (the API's limit).

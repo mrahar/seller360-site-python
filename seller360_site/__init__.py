@@ -6,7 +6,8 @@ Connect a shop's website to Seller 360 (``/v1/site/`` on
 * :class:`Client` - authenticated requests with idempotency keys, retries and
   typed errors, plus one method per API operation;
 * :class:`Site` - the integration helper: chunked row sync, availability,
-  holds, confirmation, webhooks, apply-then-ack, order commands and recovery;
+  holds, confirmation, webhooks, apply-then-ack, order commands, product
+  content requests and recovery;
 * stores (:class:`MemoryStore`, :class:`FileStore`, :class:`SQLiteStore`) that
   keep the helper's state on the site.
 
@@ -18,6 +19,7 @@ from .client import OPERATIONS, Client, new_idempotency_key
 from .errors import (
     ApiError,
     AuthenticationError,
+    ContentLimitError,
     RateLimitError,
     Refusal,
     Seller360Error,
@@ -47,6 +49,7 @@ __all__ = [
     "Seller360Error",
     "ApiError",
     "AuthenticationError",
+    "ContentLimitError",
     "RateLimitError",
     "ShortError",
     "TransportError",

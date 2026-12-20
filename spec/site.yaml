@@ -148,8 +148,9 @@ paths:
       - Site
       summary: Declare site capabilities
       description: 'The site declares what it applies from Seller 360: `price` (price and discount),
-        `order_command` (the Shipped («ارسال شد») and Cancel («لغو») commands) and `content` (it answers
-        product content requests, `GET /v1/site/product-commands`). The panel sends the site only what
+        `order_command` (the Shipped («ارسال شد») and Cancel («لغو») commands), `content` (it answers
+        product content requests) and `product_command` (it makes products as drafts on request; both
+        are read from `GET /v1/site/product-commands`). The panel sends the site only what
         it has accepted. With an unknown currency (`currency` other than IRR, IRT, IRHR and
         IRHT), `price` is not accepted; the request does not fail: the response is 200, `accepts` comes
         back without `price`, and the reason is given in `not_accepted.price` (code `unknown_currency`
@@ -176,6 +177,7 @@ paths:
                     - price
                     - order_command
                     - content
+                    - product_command
                 currency:
                   type: string
                   description: The shop's currency (IRR, IRT, IRHR or IRHT). Omitting it keeps the
@@ -2209,12 +2211,12 @@ paths:
       tags:
       - Product commands
       summary: List pending product commands
-      description: Requests the seller made in the panel about the site's products that the site has
-        not answered yet. Today only `send_content`, the full content of the products of the rows in
-        `rows` («درخواست دریافت اطلاعات»). Only a site that declared `content` in `PUT /v1/site/me`
-        receives requests. At most one request is pending at a time, and a request left unanswered for 7
-        days expires. Reading product content changes nothing on the site, so observe mode («حالت
-        مشاهده») does not stop it.
+      description: |-
+        Requests the seller made in the panel about the site's products that the site has not answered yet, oldest first. Two actions:
+
+        - `send_content`: the full content of the products of the rows in `rows` («درخواست دریافت اطلاعات»). Only a site that declared `content` in `PUT /v1/site/me` receives it. At most one is pending at a time, and one left unanswered for 7 days expires. Reading product content changes nothing on the site, so observe mode («حالت مشاهده») does not stop it.
+
+        - `create_product` («انتقال کالا»): make one product from `payload`, always as a draft (never published), with one variant per item of `payload.variants`. Only a site that declared `product_command` receives it, and only while observe mode is off and editing the site from Seller 360 («ویرایش سایت از سلر ۳۶۰») is on. Each variant carries `key`, the Seller 360 variant code (SV) the site answers with; `regular_price` is in rials, converted to the shop currency by the site. The site keeps the request ID on what it made, so a request read again after a lost answer is answered with the same product, never made twice. It does not expire.
       x-scope: site
       parameters:
       - name: state
@@ -2254,7 +2256,40 @@ paths:
                   state: pending
                   reason: null
                   outcome: null
+                  payload: null
                   created_at: '2026-12-20T10:02:11+03:30'
+                - command: pcmd_3b9e0f1a2c4d5e6f
+                  action: create_product
+                  rows: []
+                  state: pending
+                  reason: null
+                  outcome: null
+                  payload:
+                    product:
+                      title: کلید کولر نمونه
+                      description: کلید کولر با بدنه‌ی پلی‌کربنات و قاب فلزی.
+                      brand: برند نمونه
+                      categories:
+                      - - لوازم برقی
+                        - کلید و پریز
+                      images:
+                      - https://dkstatic.example/1.jpg
+                      status: draft
+                    variants:
+                    - key: SV-7K2M9Q
+                      title: کلید کولر نمونه سفید
+                      sku: PE1
+                      barcode: '6260000000011'
+                      attributes:
+                        رنگ: سفید
+                      image: ''
+                      weight: 120
+                      dimensions:
+                        length: 12
+                        width: 8
+                        height: 4
+                      regular_price: 1250000
+                  created_at: '2026-12-20T10:05:40+03:30'
         '400':
           description: An error with one of the codes `invalid_parameter`.
           content:
@@ -2293,13 +2328,10 @@ paths:
       tags:
       - Product commands
       summary: Report a product command result
-      description: The site's answer to a product command. For `send_content`, `done` with `products`,
-        the full content of the products whose rows are in the request's `rows` (at most 100 products and
-        500 variants). A product that names a row outside the request, or the same row twice, is left out
-        whole. An unusable value drops only that field, which is named in `outcome.dropped`; rows whose
-        content did not arrive are listed in `outcome.missing`. If the site cannot answer, it reports
-        `refused` with a formal Persian reason, which is shown in the panel. Sending the same answer again
-        returns the same result.
+      description: |-
+        The site's answer to a product command. For `send_content`, `done` with `products`, the full content of the products whose rows are in the request's `rows` (at most 100 products and 500 variants). A product that names a row outside the request, or the same row twice, is left out whole. An unusable value drops only that field, which is named in `outcome.dropped`; rows whose content did not arrive are listed in `outcome.missing`. If the site cannot answer, it reports `refused` with a formal Persian reason, which is shown in the panel. Sending the same answer again returns the same result.
+
+        For `create_product`, `done` with `product` (`group`: the made product's ID, `url`: its address) and `rows`: the row ID made for each variant, by its `key`. Seller 360 records these rows and pairs each with its variant; a variant already paired with another row of this site meanwhile is left for the seller and listed in `outcome.held`, the others in `outcome.paired`. A `key` that was not asked for is ignored.
       x-scope: site
       parameters:
       - name: command
@@ -2332,6 +2364,34 @@ paths:
                   maxItems: 100
                   items:
                     $ref: '#/components/schemas/SiteProductContent'
+                  description: '`send_content` only.'
+                product:
+                  type: object
+                  description: '`create_product` only: the product made.'
+                  required:
+                  - group
+                  properties:
+                    group:
+                      type: string
+                      description: The made product's ID (the group of its rows).
+                    url:
+                      type: string
+                      description: The product's address on the site (a draft's edit page).
+                rows:
+                  type: array
+                  description: '`create_product` only: the row made for each variant.'
+                  items:
+                    type: object
+                    required:
+                    - key
+                    - id
+                    properties:
+                      key:
+                        type: string
+                        description: The variant's `key` from the request.
+                      id:
+                        type: string
+                        description: The row ID made for it.
             example:
               status: done
               products:
@@ -2882,8 +2942,10 @@ components:
             - price
             - order_command
             - content
+            - product_command
           description: What the site has declared it applies (`PUT /v1/site/me`). `content` means the
-            site answers product content requests (`GET /v1/site/product-commands`).
+            site answers product content requests, and `product_command` that it makes products as
+            drafts on request (`GET /v1/site/product-commands`).
         currency:
           type:
           - string
@@ -3613,11 +3675,21 @@ components:
           type: string
           enum:
           - send_content
+          - create_product
         rows:
           type: array
           items:
             type: string
-          description: The IDs of the rows whose content is requested.
+          description: The IDs of the rows whose content is requested (`send_content`; empty for
+            `create_product`).
+        payload:
+          type:
+          - object
+          - 'null'
+          description: '`create_product` only: the product to make (`product`: title, description,
+            brand, categories, images, status `draft`) and its `variants` (key, title, sku, barcode,
+            attributes, image, weight in grams, dimensions in centimetres, regular_price in rials or
+            null).'
         state:
           type: string
           enum:
@@ -3650,6 +3722,19 @@ components:
                 items:
                   type: string
               description: Row ID to the names of the fields whose values were dropped.
+            paired:
+              type: array
+              items:
+                type: string
+              description: '`create_product`: the made rows paired with their variants.'
+            held:
+              type: array
+              items:
+                type: string
+              description: '`create_product`: the made rows left for the seller to pair.'
+            product:
+              type: object
+              description: '`create_product`: the made product (`group`, `url`).'
         created_at:
           type: string
           format: date-time

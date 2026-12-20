@@ -123,8 +123,8 @@ What it does for you:
 | `handle_webhook(raw_body, signature_header, secret)` | Verifies the signature (`SignatureError`); under `store.lock("event:<id>")` skips an event id already seen (so two deliveries at once dispatch once), dispatches `site.stock`, `site.price`, `site.order_command`, `site.order_short`; ignores `site.ping` and unknown types; marks the id seen only after the dispatch succeeded. Returns the event. |
 | `apply_stock(notice)` / `apply_price(data)` | Under a store lock, calls your callback only for a version newer than the one stored, then acknowledges (also stale versions, which is harmless). It does not move `last_notice`; only `recover()` does. |
 | `run_command(data)` | Calls `on_order_command`; on `Refusal` reports `refused`; otherwise ships (`lines`, or all remaining units with ref `cmd-<command>`) or cancels, then reports `done`. Runs under `store.lock("command:<id>")` and stores `command_done:<id>` once your callback returned, so a retry after a failed report finishes the reports without calling your callback again. |
-| `run_product_command(data)` | Under `store.lock("product_command:<id>")`: calls `on_product_content` with the rows, checks the limits (100 products, 500 variants), posts `done` (key `pcmd-result-<id>`) or `refused` on `Refusal` (key `pcmd-refused-<id>`). Returns the server's answer with `outcome`. |
-| `recover()` | For cron: missed stock notices, all pending prices (read every page first, then apply), pending order commands, pending product commands. Returns `{stock, prices, commands, product_commands}`. |
+| `run_product_command(data)` | Dispatches by `action`; unknown actions are skipped. Under `store.lock("product_command:<id>")`: calls `on_product_content` with the rows (`send_content`; checks the limits of 100 products and 500 variants) or `on_create_product` with the payload and command ID (`create_product`), posts `done` (key `pcmd-result-<id>`) or `refused` on `Refusal` (key `pcmd-refused-<id>`). Returns the server's answer with `outcome`. |
+| `recover()` | For cron: missed stock notices, all pending prices (read every page first, then apply), pending order commands, pending product commands of the actions whose callbacks are set. Returns `{stock, prices, commands, product_commands}`. |
 | `push_order_history(orders)` | Past orders in requests of ≤ 50 orders and ≤ 500 lines; merged results. |
 
 `to_site_currency(rials, currency)` converts rials to IRR (×1), IRT (÷10),
@@ -239,6 +239,64 @@ product), and the API does not allow splitting it: over the limits,
 `run_product_command()` raises `ContentLimitError` before sending anything;
 refuse such a request instead. The answer's `outcome` lists the rows
 `collected`, the rows `missing`, and the fields `dropped` per row.
+
+## Creating products from Seller 360
+
+The seller can move a product from Seller 360 to the site («انتقال کالا»): the
+site makes it as a **draft** (never published), one variant per item of
+`payload["variants"]`. Declare `product_command` to receive these requests;
+they arrive only while observe mode is off and editing the site from Seller
+360 («ویرایش سایت از سلر ۳۶۰») is on, and they do not expire. Like content
+requests they have no webhook: `recover()` polls for them.
+
+```python
+from seller360_site import Refusal, to_site_currency
+
+def on_create_product(payload, command):
+    # IDEMPOTENT PER COMMAND: a request read again after a lost answer must be
+    # answered with the product already made for it, never a second product.
+    existing = shop.find_product_by_meta("s360_command", command)
+    if existing:
+        return existing.answer()
+
+    if not shop.can_create_products():
+        raise Refusal("ساخت کالا در این سایت امکان‌پذیر نیست.")
+    p = payload["product"]
+    product = shop.create_draft(
+        title=p["title"], description=p["description"], brand=p["brand"],
+        categories=p["categories"],          # paths, top down
+        images=p["images"],                  # full URLs, the first is the main one
+        meta={"s360_command": command},      # keep the command ID on what you make
+    )
+    rows = []
+    for v in payload["variants"]:
+        variant = product.add_variant(
+            title=v["title"], sku=v["sku"], barcode=v["barcode"], attributes=v["attributes"],
+            image=v["image"], weight=v["weight"], dimensions=v["dimensions"],
+            price=to_site_currency(v["regular_price"], "IRT"),  # rials -> shop currency; None stays None
+        )
+        rows.append({"key": v["key"], "id": variant.id})        # key: the Seller 360 variant code (SV)
+    return {"product": {"group": product.id, "url": product.edit_url}, "rows": rows}
+
+site = Site(client, store, on_stock=on_stock, on_create_product=on_create_product)
+client.declare(["price", "order_command", "content", "product_command"])
+```
+
+**The callback must be idempotent per `command`.** Keep the command ID on the
+product you make (a meta field, a column) and look it up first: if the answer
+was lost and the same request is read again, return the product already made.
+The helper runs the callback under `store.lock("product_command:<id>")` and
+answers with key `pcmd-result-<id>` (`refused`: `pcmd-refused-<id>`), so two
+runs at once do not overlap and the same answer gives the same result.
+
+Return `{"product": {"group", "url"}, "rows": [{"key", "id"}]}`: `group` is
+the made product's ID (the group of its rows), `url` its address (a draft's
+edit page), and one row per variant `key`. Seller 360 pairs each row with its
+variant; the answer's `outcome` lists `paired` rows, `held` rows (their
+variant was paired with another row meanwhile, left for the seller) and the
+`product`. A `key` that was not asked for is ignored. `regular_price` is in
+rials (or `None`): convert it with `to_site_currency`. The raw call is
+`client.post_product_command_result(command, "done", product=..., rows=..., key=...)`.
 
 ## Checkout: hold and confirm
 

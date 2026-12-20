@@ -194,8 +194,9 @@ class Client:
     def declare(self, accepts: Sequence[str], currency: Optional[str] = None) -> JSON:
         """Declare what the site applies (``PUT /v1/site/me``).
 
-        ``accepts`` holds ``price``, ``order_command`` and/or ``content`` (the
-        site answers product content requests, :meth:`list_product_commands`).
+        ``accepts`` holds ``price``, ``order_command``, ``content`` (the site
+        answers product content requests) and/or ``product_command`` (it makes
+        draft products on request); both arrive by :meth:`list_product_commands`.
 
         ``currency`` is IRR, IRT, IRHR or IRHT; omit it to keep the previous one,
         pass ``""`` to clear it.
@@ -363,11 +364,13 @@ class Client:
     def list_product_commands(self, state: Optional[str] = None) -> List[JSON]:
         """List product commands not answered yet (``GET /v1/site/product-commands``).
 
-        Today the only action is ``send_content``: the full content of the
-        products of the command's ``rows``. Only a site that declared
-        ``content`` receives them; there is no webhook, so poll (see
-        :meth:`seller360_site.Site.recover`). ``state`` is ``pending`` (the
-        only value; the server's default).
+        Oldest first. Two actions: ``send_content`` (the full content of the
+        products of the command's ``rows``; for a site that declared
+        ``content``) and ``create_product`` (make one draft product from
+        ``payload``; for a site that declared ``product_command``, only while
+        observe mode is off and editing the site from Seller 360 is on).
+        There is no webhook, so poll (see :meth:`seller360_site.Site.recover`).
+        ``state`` is ``pending`` (the only value; the server's default).
         """
         return self._list("GET", "/v1/site/product-commands", query={"state": state})
 
@@ -378,20 +381,31 @@ class Client:
         products: Optional[Sequence[Mapping[str, Any]]] = None,
         reason: Optional[str] = None,
         key: Optional[str] = None,
+        *,
+        product: Optional[Mapping[str, Any]] = None,
+        rows: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> JSON:
         """Answer a product command (``POST /v1/site/product-commands/{command}/result``).
 
-        With ``"done"``, pass ``products`` (``SiteProductContent``: ``group``,
-        ``title``, ``description``, ``brand``, ``categories``, ``images``,
-        ``attributes``, ``weight``, ``dimensions``, ``url``, ``variants``); at
-        most 100 products and 500 variants. With ``"refused"``, pass the formal
-        Persian ``reason``. Sending the same answer again with the same key
-        returns the same result. Returns the command row with ``outcome``
-        (``collected``, ``missing``, ``dropped``).
+        For ``send_content`` with ``"done"``, pass ``products``
+        (``SiteProductContent``: ``group``, ``title``, ``description``,
+        ``brand``, ``categories``, ``images``, ``attributes``, ``weight``,
+        ``dimensions``, ``url``, ``variants``); at most 100 products and 500
+        variants. For ``create_product`` with ``"done"``, pass ``product``
+        (``{group, url}``: the made product) and ``rows`` (``[{key, id}]``:
+        the row made for each variant ``key``). With ``"refused"``, pass the
+        formal Persian ``reason``. Sending the same answer again with the same
+        key returns the same result. Returns the command row with ``outcome``
+        (``collected``, ``missing``, ``dropped``; for ``create_product``:
+        ``paired``, ``held``, ``product``).
         """
         body: JSON = {"status": status}
         if products is not None:
             body["products"] = [dict(p) for p in products]
+        if product is not None:
+            body["product"] = dict(product)
+        if rows is not None:
+            body["rows"] = [dict(r) for r in rows]
         if reason is not None:
             body["reason"] = reason
         return self._obj(

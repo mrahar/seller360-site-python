@@ -4,7 +4,7 @@ A shop wires a few callbacks (write stock, write a price, change an order's
 status, tell about a short order, give a product's content); :class:`Site`
 does the rest: chunking, availability, holds, confirmation keys, webhooks
 (signature, duplicates, dispatch), versioned apply-then-ack, order commands,
-product content requests and recovery.
+product content requests, draft products made on request and recovery.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ PriceCallback = Callable[[str, Dict[str, Any], int], None]
 CommandCallback = Callable[[Dict[str, Any]], None]
 ShortCallback = Callable[[Dict[str, Any]], None]
 ContentCallback = Callable[[List[str]], Sequence[Mapping[str, Any]]]
+CreateProductCallback = Callable[[Dict[str, Any], str], Mapping[str, Any]]
 
 ROWS_PER_REQUEST = 500
 HISTORY_ORDERS_PER_REQUEST = 50
@@ -35,6 +36,7 @@ NOTICES_PER_PAGE = 200
 CONTENT_PRODUCTS_PER_ANSWER = 100
 CONTENT_VARIANTS_PER_ANSWER = 500
 SEND_CONTENT = "send_content"
+CREATE_PRODUCT = "create_product"
 ROW_COUNTS = ("written", "paired", "conflict", "unpaired", "suggested")
 
 # Rials per one unit of each shop currency.
@@ -82,6 +84,17 @@ class Site:
             ``dimensions``, ``url``, ``variants``), or raise
             :class:`~seller360_site.errors.Refusal`. Declare ``content``
             (:meth:`Client.declare`) to receive them.
+        on_create_product: ``(payload, command)``: make one draft product from
+            ``payload`` (``product``: title, description, brand, categories,
+            images, status ``draft``; ``variants``: key, title, sku, barcode,
+            attributes, image, weight, dimensions, regular_price in rials or
+            ``None``) and return ``{"product": {"group", "url"}, "rows":
+            [{"key", "id"}]}``: the made product and the row made for each
+            variant ``key``; or raise :class:`~seller360_site.errors.Refusal`.
+            **It must be idempotent per** ``command`` (the command ID): keep
+            the ID on what you make and, when a product was already made for
+            it, return that product instead of making another. Declare
+            ``product_command`` to receive them. Keyword argument.
         availability_ttl: Seconds to cache :meth:`available` answers (0 = off).
         clock: Function returning the unix time (for tests).
     """
@@ -97,6 +110,7 @@ class Site:
         on_product_content: Optional[ContentCallback] = None,
         availability_ttl: float = 0,
         clock: Callable[[], float] = time.time,
+        on_create_product: Optional[CreateProductCallback] = None,
     ) -> None:
         if on_stock is None:
             raise ValueError("on_stock is required")
@@ -107,6 +121,7 @@ class Site:
         self.on_order_command = on_order_command
         self.on_order_short = on_order_short
         self.on_product_content = on_product_content
+        self.on_create_product = on_create_product
         self.availability_ttl = availability_ttl
         self._clock = clock
         self._cache: Dict[str, Tuple[float, Optional[int]]] = {}
@@ -431,23 +446,52 @@ class Site:
     def run_product_command(self, data: Mapping[str, Any]) -> Optional[JSON]:
         """Answer one product command (an item of :meth:`Client.list_product_commands`).
 
-        Under ``store.lock("product_command:<command>")``, calls
-        ``on_product_content`` with the command's ``rows`` and posts ``done``
-        with the returned products (key ``pcmd-result-<command>``); a
+        Dispatches by ``action`` (absent = ``send_content``); any other action
+        is skipped.
+
+        ``send_content``: under ``store.lock("product_command:<command>")``,
+        calls ``on_product_content`` with the command's ``rows`` and posts
+        ``done`` with the returned products (key ``pcmd-result-<command>``); a
         :class:`~seller360_site.errors.Refusal` posts ``refused`` with its
         reason (key ``pcmd-refused-<command>``). Before sending, only the hard
         limits are checked: more than 100 products or 500 variants raises
         :class:`~seller360_site.errors.ContentLimitError` and nothing is sent
-        (the API does not allow splitting an answer). A ``command_closed``
-        answer counts as success.
+        (the API does not allow splitting an answer).
 
-        There are no product command webhooks: :meth:`recover` polls for them.
+        ``create_product``: under the same lock, calls
+        ``on_create_product(payload, command)`` and posts ``done`` with the
+        returned ``product`` and ``rows`` (key ``pcmd-result-<command>``), or
+        ``refused`` on a ``Refusal`` (key ``pcmd-refused-<command>``). The
+        callback must be idempotent per command: a command read again after a
+        lost answer must return the product already made for it. A return
+        without ``product.group`` raises ``ValueError`` and nothing is sent.
+
+        A ``command_closed`` answer counts as success. There are no product
+        command webhooks: :meth:`recover` polls for them.
 
         Returns the server's command row (with ``outcome`` after ``done``), or
-        ``None`` when the command was already closed, without
-        ``on_product_content``, or for an action other than ``send_content``.
+        ``None`` when the command was already closed, for an unknown action,
+        or without the action's callback.
         """
-        if self.on_product_content is None or not _is_send_content(data):
+        action = _action_of(data)
+        if action == SEND_CONTENT:
+            return self._send_content(data)
+        if action == CREATE_PRODUCT:
+            return self._create_product(data)
+        return None
+
+    def _answers(self, data: Mapping[str, Any]) -> bool:
+        """Whether this site answers the command's action (its callback is set)."""
+        action = _action_of(data)
+        if action == SEND_CONTENT:
+            return self.on_product_content is not None
+        if action == CREATE_PRODUCT:
+            return self.on_create_product is not None
+        return False
+
+    def _send_content(self, data: Mapping[str, Any]) -> Optional[JSON]:
+        """Answer a ``send_content`` command with ``on_product_content``."""
+        if self.on_product_content is None:
             return None
         on_product_content = self.on_product_content
         command = str(data["command"])
@@ -465,6 +509,28 @@ class Site:
 
         return self._locked("product_command:" + command, run)
 
+    def _create_product(self, data: Mapping[str, Any]) -> Optional[JSON]:
+        """Answer a ``create_product`` command with ``on_create_product``."""
+        if self.on_create_product is None:
+            return None
+        on_create_product = self.on_create_product
+        command = str(data["command"])
+        payload = dict(data.get("payload") or {})
+
+        def run() -> Optional[JSON]:
+            try:
+                made = on_create_product(payload, command)
+            except Refusal as refusal:
+                return self._post_product_result(
+                    command, "refused", reason=refusal.reason, key=f"pcmd-refused-{command}"
+                )
+            product, rows = _created_answer(made)
+            return self._post_product_result(
+                command, "done", product=product, rows=rows, key=f"pcmd-result-{command}"
+            )
+
+        return self._locked("product_command:" + command, run)
+
     def _post_product_result(
         self,
         command: str,
@@ -472,10 +538,14 @@ class Site:
         products: Optional[List[JSON]] = None,
         reason: Optional[str] = None,
         key: Optional[str] = None,
+        product: Optional[JSON] = None,
+        rows: Optional[List[JSON]] = None,
     ) -> Optional[JSON]:
         """Post a product command answer; ``command_closed`` is success (``None``)."""
         try:
-            return self.client.post_product_command_result(command, status, products, reason, key=key)
+            return self.client.post_product_command_result(
+                command, status, products, reason, key=key, product=product, rows=rows
+            )
         except ApiError as exc:
             if exc.code != "command_closed":
                 raise
@@ -494,8 +564,10 @@ class Site:
           then applies each (acknowledging shrinks the list, so paging while
           acknowledging would skip rows);
         * commands (with ``on_order_command``): runs each pending command;
-        * product commands (with ``on_product_content``): answers each pending
-          product command (they have no webhook; this is how they arrive).
+        * product commands (with ``on_product_content`` or
+          ``on_create_product``): answers each pending product command of the
+          actions whose callbacks are set (they have no webhook; this is how
+          they arrive).
 
         Returns the counts ``{stock, prices, commands, product_commands}``.
         """
@@ -537,9 +609,9 @@ class Site:
                 self.run_command(command)
                 counts["commands"] += 1
 
-        if self.on_product_content is not None:
+        if self.on_product_content is not None or self.on_create_product is not None:
             for command in self.client.list_product_commands("pending") or []:
-                if command.get("state", "pending") != "pending" or not _is_send_content(command):
+                if command.get("state", "pending") != "pending" or not self._answers(command):
                     continue
                 self.run_product_command(command)
                 counts["product_commands"] += 1
@@ -578,9 +650,25 @@ class Site:
         return merged
 
 
-def _is_send_content(command: Mapping[str, Any]) -> bool:
-    """Whether a product command asks for content (``send_content``, also when ``action`` is absent)."""
-    return command.get("action", SEND_CONTENT) == SEND_CONTENT
+def _action_of(command: Mapping[str, Any]) -> str:
+    """A product command's action (``send_content`` when ``action`` is absent)."""
+    return str(command.get("action") or SEND_CONTENT)
+
+
+def _created_answer(made: Any) -> Tuple[JSON, List[JSON]]:
+    """Normalise what ``on_create_product`` returned into ``(product, rows)``, IDs as strings."""
+    product_in = made.get("product") if isinstance(made, Mapping) else None
+    group = product_in.get("group") if isinstance(product_in, Mapping) else None
+    if group is None or group == "" or not isinstance(product_in, Mapping):
+        raise ValueError(
+            "on_create_product must return {'product': {'group', 'url'}, 'rows': [{'key', 'id'}]}; "
+            "product.group is missing"
+        )
+    product: JSON = {"group": str(group)}
+    if product_in.get("url") is not None:
+        product["url"] = str(product_in["url"])
+    rows = [{"key": str(r["key"]), "id": str(r["id"])} for r in (made.get("rows") or [])]
+    return product, rows
 
 
 def _check_content_limits(products: Sequence[Mapping[str, Any]]) -> None:

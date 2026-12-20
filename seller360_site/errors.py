@@ -110,7 +110,7 @@ class ContentLimitError(Seller360Error):
 
 
 class Refusal(Exception):
-    """Raised by an ``on_order_command`` or ``on_product_content`` callback to refuse a request.
+    """Raised by an ``on_order_command``, ``on_product_content`` or ``on_create_product`` callback to refuse a request.
 
     The reason is a formal Persian sentence shown to the seller in the panel;
     it is cut to 300 characters (the API's limit).

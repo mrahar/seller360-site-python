@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "seller360-site"
-version = "0.1.1"
+version = "0.2.0"
 description = "Seller 360 site channel SDK: connect a shop's website to Seller 360 (stock, holds, orders, prices, order commands)."
 readme = "README.md"
 requires-python = ">=3.9"

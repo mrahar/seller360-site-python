@@ -40,7 +40,7 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(req.headers["Authorization"], "Bearer sk_site_test")
         self.assertEqual(req.headers["Accept"], "application/json")
         self.assertEqual(req.headers["User-Agent"], USER_AGENT)
-        self.assertEqual(USER_AGENT, "seller360-site-python/0.1.1")
+        self.assertEqual(USER_AGENT, "seller360-site-python/0.2.0")
         self.assertNotIn("Idempotency-Key", req.headers)
         self.assertEqual(req.timeout, 15.0)
 

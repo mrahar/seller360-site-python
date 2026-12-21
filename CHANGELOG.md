@@ -4,7 +4,7 @@ All notable changes to this library are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [0.2.0] - 2026-12-20
+## [0.2.0] - 2026-12-21
 
 ### Added
 
